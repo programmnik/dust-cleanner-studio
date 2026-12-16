@@ -22,7 +22,11 @@ class BatchWorker(QThread):
         completed = 0
         ctx = mp.get_context("spawn")
 
-        with ProcessPoolExecutor(max_workers=self.max_workers, mp_context=ctx) as executor:
+        with ProcessPoolExecutor(
+            max_workers=self.max_workers,
+            mp_context=ctx,
+            max_tasks_per_child=10
+        ) as executor:
             futures = {executor.submit(process_single_image, task): task for task in self.tasks}
 
             for future in as_completed(futures):

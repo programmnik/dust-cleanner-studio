@@ -21,10 +21,6 @@ def peel_clean_defect(
     write_frame_cb,
     pass_label: str
 ):
-    """
-    Послойная очистка объекта от краев к центру («луковицей») с плавным пером
-    и отрисовкой движения маленькой кисти по окружности каждого слоя.
-    """
     h, w = working_img.shape[:2]
     obj_mask = defect["mask"]
     cx, cy, radius = defect["cx"], defect["cy"], defect["radius"]

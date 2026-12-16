@@ -12,16 +12,11 @@ def find_closed_gradient_anomalies(
     gamma: float = 0.40,
     pass_idx: int = 1
 ) -> list[dict]:
-    """
-    Находит любые замкнутые нарушения плавного градиента, которые можно окружить
-    контуром (не касаются углов/краев кадра и не касаются мыши).
-    """
     h, w = img.shape[:2]
     gamma_img = adjust_gamma(img, gamma)
     lab = cv2.cvtColor(gamma_img, cv2.COLOR_BGR2LAB).astype(np.float32)
     L, A, B = cv2.split(lab)
 
-    # Идеальный плавный фон через крупную медиану на уменьшенной копии
     sw, sh = max(32, int(w * 0.25)), max(32, int(h * 0.25))
     L_small = cv2.resize(L, (sw, sh), interpolation=cv2.INTER_AREA)
     L_smooth_small = cv2.medianBlur(L_small.astype(np.uint8), 31).astype(np.float32)
