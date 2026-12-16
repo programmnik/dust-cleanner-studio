@@ -32,10 +32,6 @@ def _fit_plane_patch(roi_img: np.ndarray, roi_mask: np.ndarray, ring_mask: np.nd
     return result
 
 def _measure_remaining_dirty_area(roi_img: np.ndarray, roi_mask: np.ndarray, target_clean_roi: np.ndarray, gamma_val: float) -> int:
-    """
-    Просчитывает оставшуюся площадь грязи (в пикселях) внутри маски
-    по сравнению с эталонным чистым фоном на выкрученной гамме.
-    """
     if not np.any(roi_mask > 0):
         return 0
     g_cur = adjust_gamma(roi_img, gamma_val)
@@ -45,7 +41,6 @@ def _measure_remaining_dirty_area(roi_img: np.ndarray, roi_mask: np.ndarray, tar
     L_clean = cv2.cvtColor(g_clean, cv2.COLOR_BGR2LAB)[:, :, 0].astype(np.float32)
 
     diff = np.abs(L_cur[roi_mask > 0] - L_clean[roi_mask > 0])
-    # Считаем пиксель грязным, если он всё ещё отличается от чистого фона > 1.4 единицы
     return int(np.sum(diff > 1.4))
 
 def peel_clean_defect(
@@ -90,15 +85,18 @@ def peel_clean_defect(
         inpaint_r = min(14, max(5, int(radius * 0.35)))
         target_clean_roi = cv2.inpaint(temp_src, roi_mask, inpaint_r, cv2.INPAINT_TELEA)
 
-    # Определяем минимальное и максимальное число шагов по кругу (4 шага = 1 полный круг)
-    # Для тёмных/контрастных пылинок делаем до 3-4 полных кругов (16 шагов) со сближением к центру
     min_steps = 8 if (is_surgical or contrast > 3.5) else 4
     max_steps = 16 if (is_surgical or contrast > 3.5) else 8
 
-    brush_r = 2 if is_surgical else 5
-    blur_k = (3, 3) if is_surgical else (7, 7)
+    # Динамический размер пера: для больших пятен начинаем с крупного пера (до 20 px)
+    # и плавно уменьшаем его до 2-3 px по мере приближения к центру объекта
+    if is_surgical:
+        start_brush_r = max(3, min(6, int(radius * 0.6)))
+        end_brush_r = 2
+    else:
+        start_brush_r = max(5, min(20, int(radius * 0.45)))
+        end_brush_r = 3
 
-    # Локальный центр объекта внутри ROI
     local_cx = cx - x1
     local_cy = cy - y1
     yy, xx = np.mgrid[0:(y2 - y1), 0:(x2 - x1)].astype(np.float32)
@@ -107,36 +105,37 @@ def peel_clean_defect(
 
     for step in range(max_steps):
         progress = min(1.0, (step + 1) / float(min_steps))
-        # Постепенно сжимаем рабочее кольцо от внешнего края к центру (от 1.0 до 0.0)
+        # Текущий радиус пера уменьшается от start_brush_r до end_brush_r
+        cur_brush_r = max(end_brush_r, int(round(start_brush_r - (start_brush_r - end_brush_r) * progress)))
+
+        # Ширина размытия края (перо) также сужается при приближении к центру
+        blur_sz = max(3, (cur_brush_r // 2) * 2 + 1)
+        blur_k = (blur_sz, blur_sz)
+
         inner_bound = max_r * max(0.0, 1.0 - progress * 1.15)
         ring_step_mask = np.where((roi_mask > 0) & (dist_from_center >= inner_bound), 255, 0).astype(np.uint8)
         if not np.any(ring_step_mask > 0):
             ring_step_mask = roi_mask.copy()
 
         alpha_mask = cv2.GaussianBlur(ring_step_mask.astype(np.float32) / 255.0, blur_k, 0)
-        # Постепенное втирание (0.55 на шаг), чтобы на последних кругах довести до 100% чистоты
         blend_alpha = 1.0 if step >= (max_steps - 2) else 0.55
         alpha_3d = (alpha_mask * blend_alpha)[:, :, None]
 
         roi_img = (target_clean_roi.astype(np.float32) * alpha_3d + roi_img.astype(np.float32) * (1.0 - alpha_3d)).astype(np.uint8)
         working_img[y1:y2, x1:x2] = roi_img
 
-        # Отрисовка движения кисти по сужающейся спирали (4 точки на каждый оборот = 360°)
         if write_frame_cb is not None:
             spiral_r = max(0.5, max_r * (1.0 - 0.85 * progress))
             angle = step * (math.pi / 2.0) + random.uniform(-0.15, 0.15)
             bx = cx + int(round(math.cos(angle) * spiral_r))
             by = cy + int(round(math.sin(angle) * spiral_r))
-            write_frame_cb(adjust_gamma(working_img, gamma_val), pass_label, (bx, by, brush_r, True))
+            write_frame_cb(adjust_gamma(working_img, gamma_val), pass_label, (bx, by, cur_brush_r, True))
 
-        # После выполнения обязательных кругов проверяем оставшуюся площадь грязи:
-        # если площадь грязи упала до 0 — прекращаем круги и переходим к следующему объекту
         if step + 1 >= min_steps:
             dirty_area = _measure_remaining_dirty_area(roi_img, roi_mask, target_clean_roi, gamma_val)
             if dirty_area == 0:
                 break
 
-    # Финальная контрольная доводка центра, если на последнем шаге оставались единичные пиксели
-    final_alpha = cv2.GaussianBlur(roi_mask.astype(np.float32) / 255.0, blur_k, 0)[:, :, None]
+    final_alpha = cv2.GaussianBlur(roi_mask.astype(np.float32) / 255.0, (3, 3), 0)[:, :, None]
     roi_img = (target_clean_roi.astype(np.float32) * final_alpha + roi_img.astype(np.float32) * (1.0 - final_alpha)).astype(np.uint8)
     working_img[y1:y2, x1:x2] = roi_img
