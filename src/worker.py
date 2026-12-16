@@ -1,10 +1,11 @@
+import multiprocessing as mp
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from PySide6.QtCore import QThread, Signal
 from processor import process_single_image
 
 
 class BatchWorker(QThread):
-    progress_updated = Signal(int, int, str)  # current, total, log_message
+    progress_updated = Signal(int, int, str)
     finished_all = Signal()
 
     def __init__(self, tasks: list, max_workers: int = 4):
@@ -19,13 +20,15 @@ class BatchWorker(QThread):
     def run(self):
         total = len(self.tasks)
         completed = 0
+        ctx = mp.get_context("spawn")
 
-        with ProcessPoolExecutor(max_workers=self.max_workers) as executor:
+        with ProcessPoolExecutor(max_workers=self.max_workers, mp_context=ctx) as executor:
             futures = {executor.submit(process_single_image, task): task for task in self.tasks}
 
             for future in as_completed(futures):
                 if self._is_cancelled:
-                    executor.shutdown(wait=False, cancel_futures=True)
+                    for f in futures:
+                        f.cancel()
                     break
 
                 completed += 1
@@ -33,7 +36,7 @@ class BatchWorker(QThread):
                     res = future.result()
                     if res["status"] == "ok":
                         vid_tag = " [ВИДЕО]" if res["video"] else ""
-                        msg = f"✔ {res['file']}: убрано соринок — {res['spots_removed']}{vid_tag}"
+                        msg = f"✔ {res['file']}: убрано — {res['spots_removed']}{vid_tag}"
                     else:
                         msg = f"✖ {res['file']}: {res['msg']}"
                 except Exception as e:
