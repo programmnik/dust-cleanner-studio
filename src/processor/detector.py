@@ -34,11 +34,11 @@ def find_closed_gradient_anomalies(
     not_device = np.where(device_mask == 0, 255, 0).astype(np.uint8)
     dist_map = cv2.distanceTransform(not_device, cv2.DIST_L2, 5)
 
-    # 1. Детектор мелких пылинок и точек (медиана 19x19 + TopHat/BlackHat 11x11)
+    # 1. Детектор мелких пылинок и точек (медиана 19x19)
     L_med = cv2.medianBlur(L.astype(np.uint8), 19).astype(np.float32)
     dust_map = np.abs(L - L_med)
 
-    open_vals = dust_map[dist_map > 35]
+    open_vals = dust_map[dist_map > 60]
     sensor_noise = float(np.median(open_vals) * 1.4826) if len(open_vals) > 0 else 0.75
     sensor_noise = max(sensor_noise, 0.7)
 
@@ -49,15 +49,17 @@ def find_closed_gradient_anomalies(
     blob_map = np.maximum(np.abs(g_base - g_mid), np.abs(g_base - g_wide))
 
     mult = 1.0 if pass_idx == 1 else 0.85
-    # Порог 2.1 ловит даже бледные точечные пылинки на 700% увеличении
     dust_thresh = max(2.1, sensor_noise * 2.9) * mult
     blob_thresh = 1.15 * mult
 
-    dust_bin = np.where((dist_map >= 5) & (dust_map > dust_thresh), 255, 0).astype(np.uint8)
-    blob_bin = np.where((dist_map >= 28) & (blob_map > blob_thresh), 255, 0).astype(np.uint8)
+    # Мелкую пыль ищем везде вне корпуса (от 6 px от мыши)
+    dust_bin = np.where((dist_map >= 6) & (dust_map > dust_thresh), 255, 0).astype(np.uint8)
+
+    # Большие мягкие пятна ищем ТОЛЬКО далеко от мыши (dist >= 150 px), чтобы полностью сохранить мягкую тень!
+    blob_bin = np.where((dist_map >= 150) & (blob_map > blob_thresh), 255, 0).astype(np.uint8)
 
     combined = cv2.bitwise_or(dust_bin, blob_bin)
-    combined[dist_map < 5] = 0
+    combined[dist_map < 6] = 0
 
     if visited_mask is not None:
         combined[visited_mask > 0] = 0
@@ -72,7 +74,6 @@ def find_closed_gradient_anomalies(
 
     for cnt in contours:
         area = cv2.contourArea(cnt)
-        # Разрешаем даже совсем мелкие пылинки от 2 пикселей
         if area < 2:
             continue
 
@@ -84,7 +85,8 @@ def find_closed_gradient_anomalies(
         ix, iy = int(cx), int(cy)
         d_here = float(dist_map[iy, ix])
 
-        if d_here < 60 and area > 200:
+        # Вся зона тени (до 150 px от устройства) — строгий хирургический режим: только мелкая пыль до 90 px
+        if d_here < 150 and area > 90:
             continue
         if area > 45000:
             continue
@@ -100,7 +102,6 @@ def find_closed_gradient_anomalies(
         if not np.any(core_mask > 0):
             continue
 
-        # Проверка по кольцу радиусом 10 px вокруг объекта
         local_L = L[by1:by2, bx1:bx2]
         ring_mask = cv2.bitwise_and(cv2.dilate(core_mask, ring_kernel), cv2.bitwise_not(core_mask))
         if np.any(ring_mask > 0):
@@ -109,8 +110,6 @@ def find_closed_gradient_anomalies(
         else:
             obj_peak_diff = float(np.max(dust_map[by1:by2, bx1:bx2][core_mask > 0]))
 
-        # Для мелких объектов (2..25 px): если перепад относительно кольца 10px резкий (>= 2.2),
-        # это точно пылинка, а не шум матрицы
         if area < 25 and obj_peak_diff < 2.2:
             continue
 
@@ -128,7 +127,7 @@ def find_closed_gradient_anomalies(
             "contrast": contrast
         }
 
-        if area >= 80:
+        if area >= 90:
             large_spots.append(item)
         else:
             medium_dust.append(item)
