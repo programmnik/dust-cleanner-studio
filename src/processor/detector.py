@@ -34,37 +34,34 @@ def find_closed_gradient_anomalies(
     not_device = np.where(device_mask == 0, 255, 0).astype(np.uint8)
     dist_map = cv2.distanceTransform(not_device, cv2.DIST_L2, 5)
 
-    # 1. Детектор мелких пылинок и тонких волосков (медиана 13x13 + TopHat/BlackHat 7x7)
     L_u8 = L.astype(np.uint8)
-    L_med = cv2.medianBlur(L_u8, 13).astype(np.float32)
+    L_med = cv2.medianBlur(L_u8, 15).astype(np.float32)
     med_diff = np.abs(L - L_med)
 
-    k_hair = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7))
+    k_hair = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
     morph_hair = cv2.add(
         cv2.morphologyEx(L_u8, cv2.MORPH_BLACKHAT, k_hair),
         cv2.morphologyEx(L_u8, cv2.MORPH_TOPHAT, k_hair)
     ).astype(np.float32)
 
-    dust_map = np.maximum(med_diff, morph_hair * 0.95)
+    dust_map = np.maximum(med_diff, morph_hair * 0.9)
 
     open_vals = dust_map[dist_map > 60]
-    sensor_noise = float(np.median(open_vals) * 1.4826) if len(open_vals) > 0 else 0.6
-    sensor_noise = max(sensor_noise, 0.55)
+    sensor_noise = float(np.median(open_vals) * 1.4826) if len(open_vals) > 0 else 0.7
+    sensor_noise = max(sensor_noise, 0.65)
 
-    # 2. Многомасштабный детектор больших и средних мягких пятен
     g_base = cv2.GaussianBlur(L, (21, 21), 0)
     g_mid = cv2.GaussianBlur(L, (75, 75), 0)
     g_wide = cv2.GaussianBlur(L, (161, 161), 0)
     blob_map = np.maximum(np.abs(g_base - g_mid), np.abs(g_base - g_wide))
 
-    mult = 1.0 if pass_idx == 1 else 0.85
-    dust_thresh = max(1.35, sensor_noise * 2.1) * mult
-    blob_thresh = 1.15 * mult
+    # Более строгий порог против зерна матрицы (1.75), чтобы не ловить обычный шум
+    mult = 1.0 if pass_idx == 1 else 0.88
+    dust_thresh = max(1.75, sensor_noise * 2.65) * mult
+    blob_thresh = 1.2 * mult
 
-    # Пыль ищем начиная с 1 px от 3-пиксельного буфера мыши
     dust_bin = np.where((dist_map >= 1) & (dust_map > dust_thresh), 255, 0).astype(np.uint8)
-    # Большие мягкие пятна — от 140 px, чтобы не трогать плавную тень
-    blob_bin = np.where((dist_map >= 140) & (blob_map > blob_thresh), 255, 0).astype(np.uint8)
+    blob_bin = np.where((dist_map >= 145) & (blob_map > blob_thresh), 255, 0).astype(np.uint8)
 
     combined = cv2.bitwise_or(dust_bin, blob_bin)
     combined[dist_map < 1] = 0
@@ -82,7 +79,7 @@ def find_closed_gradient_anomalies(
 
     for cnt in contours:
         area = cv2.contourArea(cnt)
-        if area < 1:
+        if area < 2:
             continue
 
         x, y, bw, bh = cv2.boundingRect(cnt)
@@ -93,8 +90,7 @@ def find_closed_gradient_anomalies(
         ix, iy = int(cx), int(cy)
         d_here = float(dist_map[iy, ix])
 
-        # В зоне тени и рядом с мышью (до 140 px) — хирургический режим: только пыль до 85 px
-        if d_here < 140 and area > 85:
+        if d_here < 145 and area > 75:
             continue
         if area > 45000:
             continue
@@ -113,7 +109,6 @@ def find_closed_gradient_anomalies(
         local_L = L[by1:by2, bx1:bx2]
         local_dev = device_mask[by1:by2, bx1:bx2]
         ring_mask = cv2.bitwise_and(cv2.dilate(core_mask, ring_kernel), cv2.bitwise_not(core_mask))
-        # Исключаем пиксели мыши из кольца сравнения, чтобы темный пластик не искажал замер фона
         ring_mask = cv2.bitwise_and(ring_mask, cv2.bitwise_not(local_dev))
 
         if np.any(ring_mask > 0):
@@ -122,14 +117,13 @@ def find_closed_gradient_anomalies(
         else:
             obj_peak_diff = float(np.max(dust_map[by1:by2, bx1:bx2][core_mask > 0]))
 
-        if area < 20 and obj_peak_diff < 1.45:
+        # Строгий критерий против ложного шума для мелких точек (< 20 px)
+        if area < 20 and obj_peak_diff < 1.95:
             continue
 
-        # Для хирургической зоны у мыши/в тени делаем компактную маску (dilate 3x3), на открытом фоне — 7x7
-        is_surgical = d_here < 140
+        is_surgical = d_here < 145
         dil_sz = 3 if is_surgical else 7
         local_mask = cv2.dilate(core_mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (dil_sz, dil_sz)))
-        # Жестко обрезаем маску по границе мыши
         local_mask[local_dev > 0] = 0
 
         if not np.any(local_mask > 0):
@@ -141,7 +135,7 @@ def find_closed_gradient_anomalies(
         item = {
             "cx": ix,
             "cy": iy,
-            "radius": max(int(math.ceil(radius)) + (2 if is_surgical else 5), 3 if is_surgical else 6),
+            "radius": max(int(math.ceil(radius)) + (1 if is_surgical else 5), 2 if is_surgical else 6),
             "bbox": (bx1, by1, bx2, by2),
             "local_mask": local_mask,
             "area": area,
@@ -149,7 +143,7 @@ def find_closed_gradient_anomalies(
             "surgical": is_surgical
         }
 
-        if area >= 85:
+        if area >= 75:
             large_spots.append(item)
         else:
             medium_dust.append(item)
@@ -157,4 +151,4 @@ def find_closed_gradient_anomalies(
     ordered_large = _order_nearest_from_largest(large_spots)
     ordered_dust = _order_nearest_from_largest(medium_dust)
 
-    return (ordered_large + ordered_dust)[:700]
+    return (ordered_large + ordered_dust)[:500]
