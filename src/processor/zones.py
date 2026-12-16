@@ -6,21 +6,6 @@ os.environ["OMP_NUM_THREADS"] = "1"
 os.environ["OPENBLAS_NUM_THREADS"] = "1"
 os.environ["MKL_NUM_THREADS"] = "1"
 
-_REMBG_SESSION = None
-
-
-def get_rembg_session():
-    global _REMBG_SESSION
-    if _REMBG_SESSION is None:
-        import onnxruntime as ort
-        from rembg import new_session
-
-        opts = ort.SessionOptions()
-        opts.intra_op_num_threads = 1
-        opts.inter_op_num_threads = 1
-        _REMBG_SESSION = new_session("u2netp", sess_options=opts)
-    return _REMBG_SESSION
-
 
 def adjust_gamma(image: np.ndarray, gamma: float = 0.40) -> np.ndarray:
     inv_gamma = 1.0 / gamma
@@ -28,28 +13,29 @@ def adjust_gamma(image: np.ndarray, gamma: float = 0.40) -> np.ndarray:
     return cv2.LUT(image, table)
 
 
-def segment_three_zones(img: np.ndarray, device_padding: int = 12) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    from rembg import remove
-
+def segment_three_zones(img: np.ndarray, device_padding: int = 14) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     h, w = img.shape[:2]
-    scale = min(1.0, 640.0 / max(w, h))
-    sw, sh = int(w * scale), int(h * scale)
-    small_rgb = cv2.cvtColor(cv2.resize(img, (sw, sh), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2RGB)
+    blurred = cv2.GaussianBlur(img, (11, 11), 0)
+    lab = cv2.cvtColor(blurred, cv2.COLOR_BGR2LAB)
+    L, A, B = cv2.split(lab)
 
-    rgba_small = remove(small_rgb, session=get_rembg_session(), only_mask=True)
-    if rgba_small.ndim == 3:
-        rgba_small = rgba_small[:, :, 0]
+    corners = [(15, 15), (15, w - 15), (h - 15, 15), (h - 15, w - 15)]
+    bg_a = np.median([A[y, x] for y, x in corners])
+    bg_b = np.median([B[y, x] for y, x in corners])
 
-    rgba = cv2.resize(rgba_small, (w, h), interpolation=cv2.INTER_LINEAR)
+    color_diff = np.hypot(A.astype(np.float32) - bg_a, B.astype(np.float32) - bg_b)
+    raw_dev = np.where((color_diff > 3.6) | (L < 90), 255, 0).astype(np.uint8)
 
-    raw_dev = np.where(rgba > 40, 255, 0).astype(np.uint8)
     num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(raw_dev, connectivity=8)
     clean_dev = np.zeros((h, w), dtype=np.uint8)
     for i in range(1, num_labels):
-        if stats[i, cv2.CC_STAT_AREA] > 500:
+        if stats[i, cv2.CC_STAT_AREA] > 1200:
             clean_dev[labels == i] = 255
 
-    pad = max(10, int(device_padding))
+    contours, _ = cv2.findContours(clean_dev, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    cv2.drawContours(clean_dev, contours, -1, 255, thickness=cv2.FILLED)
+
+    pad = max(12, int(device_padding))
     device_mask = cv2.dilate(clean_dev, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (pad * 2 + 1, pad * 2 + 1)))
 
     near_dev = cv2.dilate(device_mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (191, 191)))

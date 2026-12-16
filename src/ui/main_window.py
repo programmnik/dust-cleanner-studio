@@ -37,6 +37,22 @@ class MainWindow(QMainWindow):
             return
 
         cfg = self.settings_tab.get_config()
+        optimal_workers, diag_msg, warning_msg = calculate_optimal_workers(
+            user_max=cfg["workers"],
+            adaptive=cfg["adaptive"]
+        )
+
+        if warning_msg:
+            reply = QMessageBox.warning(
+                self,
+                "Предупреждение о памяти (ОЗУ)",
+                warning_msg + "\n\nПродолжить обработку с безопасным числом потоков?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.Yes
+            )
+            if reply == QMessageBox.StandardButton.No:
+                return
+
         custom_out = self.work_tab.out_dir_edit.text().strip()
         video_all, target_names = self.work_tab.get_video_targets()
 
@@ -54,10 +70,6 @@ class MainWindow(QMainWindow):
                 "padding": cfg["padding"],
             })
 
-        optimal_workers, diag_msg = calculate_optimal_workers(
-            user_max=cfg["workers"],
-            adaptive=cfg["adaptive"]
-        )
         actual_workers = min(optimal_workers, len(tasks))
 
         self.work_tab.progress_bar.setMaximum(len(tasks))

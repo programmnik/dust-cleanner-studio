@@ -1,54 +1,53 @@
 import os
 from pathlib import Path
 
-WORKER_RAM_MB = 450      # Запас ОЗУ на 1 процесс (u2netp + OpenCV + рендер видео)
-SYSTEM_RESERVE_MB = 2500 # Резерв ОЗУ для Linux, VS Code и окна Qt
+WORKER_RAM_MB = 180
+MIN_SAFE_FREE_MB = 500
 
 
-def get_available_ram_mb() -> int:
-    """Читает реально доступную оперативную память в Linux из /proc/meminfo."""
+def get_free_ram_mb() -> tuple[int, int]:
     meminfo = Path("/proc/meminfo")
+    avail_mb, free_mb = 2048, 1024
     if meminfo.exists():
         for line in meminfo.read_text().splitlines():
             if line.startswith("MemAvailable:"):
-                kb = int(line.split()[1])
-                return kb // 1024
-    return 4096
+                avail_mb = int(line.split()[1]) // 1024
+            elif line.startswith("MemFree:"):
+                free_mb = int(line.split()[1]) // 1024
+    return avail_mb, free_mb
 
 
-def calculate_optimal_workers(user_max: int = 8, adaptive: bool = True) -> tuple[int, str]:
-    """
-    Вычисляет безопасное число процессов, оставляя резерв ОЗУ и CPU для системы.
-    Возвращает (число_процессов, строка_диагностики).
-    """
-    avail_ram = get_available_ram_mb()
+def calculate_optimal_workers(user_max: int = 8, adaptive: bool = True) -> tuple[int, str, str | None]:
+    avail_mb, free_mb = get_free_ram_mb()
     cpu_total = os.cpu_count() or 4
+    safe_cpu = max(1, cpu_total - 2)
 
-    # Оставляем минимум 1 ядро системе (или 2, если ядер >= 8)
-    cpu_reserve = 2 if cpu_total >= 8 else 1
-    safe_cpu_limit = max(1, cpu_total - cpu_reserve)
+    half_avail_mb = avail_mb // 2
+    max_by_half_ram = max(1, half_avail_mb // WORKER_RAM_MB)
 
-    # Считаем, сколько процессов поместится в свободную память сверх резерва
-    usable_ram = max(0, avail_ram - SYSTEM_RESERVE_MB)
-    safe_ram_limit = max(1, usable_ram // WORKER_RAM_MB)
-
-    hard_safe_cap = min(8, safe_cpu_limit, safe_ram_limit)
+    warning_msg = None
+    if avail_mb < MIN_SAFE_FREE_MB:
+        deficit = MIN_SAFE_FREE_MB - avail_mb
+        warning_msg = (
+            f"Мало свободной оперативной памяти: доступно {avail_mb} МБ (чисто свободной {free_mb} МБ).\n"
+            f"Чтобы избежать тормозов, программа запустится в 1 поток.\n"
+            f"Рекомендуется освободить ещё ~{deficit + 300} МБ (закройте 1–2 тяжёлых приложения или вкладки браузера)."
+        )
 
     if adaptive:
-        workers = hard_safe_cap
-        info = (
-            f"Адаптивный режим: доступно {avail_ram / 1024:.1f} ГБ ОЗУ, "
-            f"{cpu_total} ядер → запущено {workers} проц. (резерв {SYSTEM_RESERVE_MB / 1024:.1f} ГБ ОЗУ и {cpu_reserve} ядра)"
+        workers = min(8, safe_cpu, max_by_half_ram)
+        log_info = (
+            f"Память: доступно {avail_mb} МБ (берем половину: {half_avail_mb} МБ) → "
+            f"запущено {workers} проц. (~{workers * WORKER_RAM_MB} МБ ОЗУ)"
         )
     else:
-        # Даже в ручном режиме страхуем от вылета по памяти, если ОЗУ критически мало
-        workers = min(user_max, safe_ram_limit)
+        workers = min(user_max, max_by_half_ram)
         if workers < user_max:
-            info = (
-                f"Внимание: запрошено {user_max} проц., но доступно только {avail_ram / 1024:.1f} ГБ ОЗУ. "
-                f"Снижено до {workers} проц., чтобы избежать вылета."
+            warning_msg = (
+                f"Вы запросили {user_max} процессов, но половина доступной памяти ({half_avail_mb} МБ) "
+                f"позволяет безопасно запустить только {workers} проц.\n"
+                f"Число процессов автоматически снижено до {workers}, чтобы не закрыть ваши открытые программы."
             )
-        else:
-            info = f"Ручной режим: запущено {workers} проц. (доступно {avail_ram / 1024:.1f} ГБ ОЗУ)"
+        log_info = f"Ручной режим: {workers} проц. (бюджет ОЗУ: {half_avail_mb} МБ из {avail_mb} МБ)"
 
-    return workers, info
+    return workers, log_info, warning_msg
