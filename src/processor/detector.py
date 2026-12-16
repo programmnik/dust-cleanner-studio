@@ -4,14 +4,12 @@ import math
 from .zones import adjust_gamma
 
 def _order_nearest_from_largest(items: list[dict]) -> list[dict]:
-    """Начинает с самого крупного объекта в группе и идет по ближайшим соседям."""
     if not items:
         return []
     items.sort(key=lambda d: (d["area"], d["contrast"]), reverse=True)
     ordered = [items.pop(0)]
     while items:
         lx, ly = ordered[-1]["cx"], ordered[-1]["cy"]
-        # Учитываем и расстояние, и размер (крупные объекты имеют приоритет)
         nearest = min(
             range(len(items)),
             key=lambda i: math.hypot(items[i]["cx"] - lx, items[i]["cy"] - ly) / (1.0 + math.log1p(items[i]["area"]))
@@ -36,7 +34,7 @@ def find_closed_gradient_anomalies(
     not_device = np.where(device_mask == 0, 255, 0).astype(np.uint8)
     dist_map = cv2.distanceTransform(not_device, cv2.DIST_L2, 5)
 
-    # 1. Измеряем реальный уровень зерна матрицы (шума) на открытом фоне через MAD
+    # 1. Детектор мелких пылинок и волосков (медиана 19x19)
     L_med = cv2.medianBlur(L.astype(np.uint8), 19).astype(np.float32)
     dust_map = np.abs(L - L_med)
 
@@ -44,15 +42,17 @@ def find_closed_gradient_anomalies(
     sensor_noise = float(np.median(open_vals) * 1.4826) if len(open_vals) > 0 else 0.8
     sensor_noise = max(sensor_noise, 0.75)
 
-    # 2. Детектор крупных и мягких пятен (Difference of Gaussians: 19 vs 101)
-    g_small = cv2.GaussianBlur(L, (19, 19), 0)
-    g_large = cv2.GaussianBlur(L, (101, 101), 0)
-    blob_map = np.abs(g_small - g_large)
+    # 2. Многомасштабный детектор больших и средних мягких пятен (DoG 21 vs 75 и 21 vs 161)
+    # Слегка сглаживаем зерно матрицы (21x21), чтобы сгруппированные слабоконтрастные пятна выделялись чисто
+    g_base = cv2.GaussianBlur(L, (21, 21), 0)
+    g_mid = cv2.GaussianBlur(L, (75, 75), 0)
+    g_wide = cv2.GaussianBlur(L, (161, 161), 0)
+    blob_map = np.maximum(np.abs(g_base - g_mid), np.abs(g_base - g_wide))
 
-    # Пороги отсечения шума матрицы (на 2-м и 3-м кругах чуть чувствительнее для дочистки)
+    # Строгий порог для мелкой пыли (отсекает шум), но мягкий для больших сгруппированных пятен
     mult = 1.0 if pass_idx == 1 else 0.85
-    dust_thresh = max(2.8, sensor_noise * 3.8) * mult
-    blob_thresh = max(1.85, sensor_noise * 2.4) * mult
+    dust_thresh = max(2.6, sensor_noise * 3.5) * mult
+    blob_thresh = 1.15 * mult
 
     dust_bin = np.where((dist_map >= 5) & (dust_map > dust_thresh), 255, 0).astype(np.uint8)
     blob_bin = np.where((dist_map >= 28) & (blob_map > blob_thresh), 255, 0).astype(np.uint8)
@@ -63,17 +63,17 @@ def find_closed_gradient_anomalies(
     if visited_mask is not None:
         combined[visited_mask > 0] = 0
 
-    combined = cv2.morphologyEx(combined, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)))
+    # Объединяем близкие фрагменты одного большого пятна
+    combined = cv2.morphologyEx(combined, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7)))
     contours, _ = cv2.findContours(combined, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
 
-    large_spots = []   # Крупные пятна (area >= 120 px)
-    medium_dust = []   # Заметные соринки и мелкие пятна (6 <= area < 120 px)
+    large_spots = []
+    medium_dust = []
     border_margin = 10
 
     for cnt in contours:
         area = cv2.contourArea(cnt)
-        # Жестко отфильтровываем одиночный шум матрицы (< 6 px)
-        if area < 6:
+        if area < 5:
             continue
 
         x, y, bw, bh = cv2.boundingRect(cnt)
@@ -84,48 +84,50 @@ def find_closed_gradient_anomalies(
         ix, iy = int(cx), int(cy)
         d_here = float(dist_map[iy, ix])
 
-        # В зоне полутени у мыши разрешаем только четкие соринки (до 180 px)
-        if d_here < 60 and area > 180:
+        # В полутени у мыши — только четкие соринки, на открытом фоне — пятна любого размера до 45000 px
+        if d_here < 60 and area > 200:
             continue
-        if area > 28000:
+        if area > 45000:
             continue
 
-        pad = 6
+        pad = 8
         bx1, by1 = max(0, x - pad), max(0, y - pad)
         bx2, by2 = min(w, x + bw + pad), min(h, y + bh + pad)
 
         local_mask = np.zeros((by2 - by1, bx2 - bx1), dtype=np.uint8)
         shifted_cnt = cnt - np.array([bx1, by1])
         cv2.drawContours(local_mask, [shifted_cnt], -1, 255, thickness=cv2.FILLED)
-        local_mask = cv2.dilate(local_mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7)))
+        local_mask = cv2.dilate(local_mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9)))
 
         if not np.any(local_mask > 0):
             continue
 
         max_dust = float(np.max(dust_map[by1:by2, bx1:bx2][local_mask > 0]))
         max_blob = float(np.max(blob_map[by1:by2, bx1:bx2][local_mask > 0]))
-        contrast = max(max_dust, max_blob * 1.45)
+        contrast = max(max_dust, max_blob * 1.6)
 
-        # Дополнительный фильтр от зерна: мелкие объекты (6..15 px) обязаны быть достаточно контрастными
-        if area < 16 and contrast < (dust_thresh * 1.25):
+        # Защита от шума только для очень мелких объектов (< 25 px):
+        # если объект большой (>= 80 px), он уже сгруппирован и принимается даже при слабом контрасте!
+        if area < 25 and max_dust < (dust_thresh * 1.15):
+            continue
+        if 25 <= area < 80 and max_dust < dust_thresh and max_blob < 1.45:
             continue
 
         item = {
             "cx": ix,
             "cy": iy,
-            "radius": max(int(math.ceil(radius)) + 5, 7),
+            "radius": max(int(math.ceil(radius)) + 6, 7),
             "bbox": (bx1, by1, bx2, by2),
             "local_mask": local_mask,
             "area": area,
             "contrast": contrast
         }
 
-        if area >= 120:
+        if area >= 80:
             large_spots.append(item)
         else:
             medium_dust.append(item)
 
-    # Сначала идем от самого большого пятна к меньшему, затем переходим к заметным соринкам
     ordered_large = _order_nearest_from_largest(large_spots)
     ordered_dust = _order_nearest_from_largest(medium_dust)
 
