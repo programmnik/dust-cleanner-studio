@@ -58,7 +58,7 @@ def peel_clean_defect(
     is_surgical = defect.get("surgical", False)
     contrast = defect.get("contrast", 2.0)
 
-    pad = 8 if is_surgical else max(20, int(radius * 0.75))
+    pad = 10 if is_surgical else max(20, int(radius * 0.75))
     x1, y1 = max(0, bx1 - pad), max(0, by1 - pad)
     x2, y2 = min(w, bx2 + pad), min(h, by2 + pad)
 
@@ -71,7 +71,7 @@ def peel_clean_defect(
     if not np.any(roi_mask > 0):
         return
 
-    ring_sz = 9 if is_surgical else 17
+    ring_sz = 11 if is_surgical else 17
     ring = cv2.dilate(roi_mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (ring_sz, ring_sz)))
     ring = cv2.bitwise_and(ring, cv2.bitwise_not(roi_mask))
     ring = cv2.bitwise_and(ring, cv2.bitwise_not(roi_dev))
@@ -88,13 +88,12 @@ def peel_clean_defect(
     min_steps = 8 if (is_surgical or contrast > 3.5) else 4
     max_steps = 16 if (is_surgical or contrast > 3.5) else 8
 
-    # Динамический размер пера: для больших пятен начинаем с крупного пера (до 20 px)
-    # и плавно уменьшаем его до 2-3 px по мере приближения к центру объекта
+    # Более компактное стартовое перо: до 4 px в хирургической зоне и до 12 px на открытом фоне
     if is_surgical:
-        start_brush_r = max(3, min(6, int(radius * 0.6)))
+        start_brush_r = max(2, min(4, int(radius * 0.4)))
         end_brush_r = 2
     else:
-        start_brush_r = max(5, min(20, int(radius * 0.45)))
+        start_brush_r = max(4, min(12, int(radius * 0.3)))
         end_brush_r = 3
 
     local_cx = cx - x1
@@ -103,17 +102,36 @@ def peel_clean_defect(
     dist_from_center = np.hypot(xx - local_cx, yy - local_cy)
     max_r = max(2.0, float(radius))
 
+    # Находим направление от мыши к центру пылинки, чтобы возле мышки заходить только с открытых боков грязи
+    dev_ys, dev_xs = np.where(roi_dev > 0)
+    near_device = len(dev_xs) > 0
+    if near_device:
+        away_x = local_cx - float(np.mean(dev_xs))
+        away_y = local_cy - float(np.mean(dev_ys))
+        away_angle = math.atan2(away_y, away_x)
+        # Проекция каждого пикселя на вектор «от мыши» (> 0 означает открытый бок грязи, вдали от корпуса)
+        vec_x = xx - local_cx
+        vec_y = yy - local_cy
+        open_side_proj = vec_x * math.cos(away_angle) + vec_y * math.sin(away_angle)
+    else:
+        away_angle = 0.0
+        open_side_proj = np.zeros_like(dist_from_center)
+
     for step in range(max_steps):
         progress = min(1.0, (step + 1) / float(min_steps))
-        # Текущий радиус пера уменьшается от start_brush_r до end_brush_r
         cur_brush_r = max(end_brush_r, int(round(start_brush_r - (start_brush_r - end_brush_r) * progress)))
 
-        # Ширина размытия края (перо) также сужается при приближении к центру
         blur_sz = max(3, (cur_brush_r // 2) * 2 + 1)
         blur_k = (blur_sz, blur_sz)
 
         inner_bound = max_r * max(0.0, 1.0 - progress * 1.15)
         ring_step_mask = np.where((roi_mask > 0) & (dist_from_center >= inner_bound), 255, 0).astype(np.uint8)
+
+        # Если пылинка у мышки — на первых кругах снимаем слои только с открытых боков (не со стороны мыши)
+        if near_device and progress < 0.75:
+            side_cutoff = -max_r * (0.2 + 0.8 * progress)
+            ring_step_mask[open_side_proj < side_cutoff] = 0
+
         if not np.any(ring_step_mask > 0):
             ring_step_mask = roi_mask.copy()
 
@@ -126,9 +144,13 @@ def peel_clean_defect(
 
         if write_frame_cb is not None:
             spiral_r = max(0.5, max_r * (1.0 - 0.85 * progress))
-            angle = step * (math.pi / 2.0) + random.uniform(-0.15, 0.15)
-            bx = cx + int(round(math.cos(angle) * spiral_r))
-            by = cy + int(round(math.sin(angle) * spiral_r))
+            if near_device:
+                # Качающаяся дуга ±110° строго по открытым бокам соринки, не заходя со стороны корпуса
+                arc_angle = away_angle + math.sin(step * 1.3) * (math.pi * 0.6)
+            else:
+                arc_angle = step * (math.pi / 2.0) + random.uniform(-0.15, 0.15)
+            bx = cx + int(round(math.cos(arc_angle) * spiral_r))
+            by = cy + int(round(math.sin(arc_angle) * spiral_r))
             write_frame_cb(adjust_gamma(working_img, gamma_val), pass_label, (bx, by, cur_brush_r, True))
 
         if step + 1 >= min_steps:

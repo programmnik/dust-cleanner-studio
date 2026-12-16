@@ -55,7 +55,6 @@ def find_closed_gradient_anomalies(
     g_wide = cv2.GaussianBlur(L, (161, 161), 0)
     blob_map = np.maximum(np.abs(g_base - g_mid), np.abs(g_base - g_wide))
 
-    # Более строгий порог против зерна матрицы (1.75), чтобы не ловить обычный шум
     mult = 1.0 if pass_idx == 1 else 0.88
     dust_thresh = max(1.75, sensor_noise * 2.65) * mult
     blob_thresh = 1.2 * mult
@@ -90,7 +89,8 @@ def find_closed_gradient_anomalies(
         ix, iy = int(cx), int(cy)
         d_here = float(dist_map[iy, ix])
 
-        if d_here < 145 and area > 75:
+        # Повышаем лимит площади возле мышки до 250 px, чтобы крупные соринки рядом с корпусом не пропускались
+        if d_here < 145 and area > 250:
             continue
         if area > 45000:
             continue
@@ -117,7 +117,6 @@ def find_closed_gradient_anomalies(
         else:
             obj_peak_diff = float(np.max(dust_map[by1:by2, bx1:bx2][core_mask > 0]))
 
-        # Строгий критерий против ложного шума для мелких точек (< 20 px)
         if area < 20 and obj_peak_diff < 1.95:
             continue
 
@@ -143,7 +142,7 @@ def find_closed_gradient_anomalies(
             "surgical": is_surgical
         }
 
-        if area >= 75:
+        if area >= 85:
             large_spots.append(item)
         else:
             medium_dust.append(item)
