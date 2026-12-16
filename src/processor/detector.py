@@ -17,20 +17,52 @@ def find_closed_gradient_anomalies(
     lab = cv2.cvtColor(gamma_img, cv2.COLOR_BGR2LAB).astype(np.float32)
     L, _, _ = cv2.split(lab)
 
+    # 1. Карта расстояний от мыши (в пикселях): чем дальше от мыши, тем выше уверенность, что это фон
+    not_device = np.where(device_mask == 0, 255, 0).astype(np.uint8)
+    dist_map = cv2.distanceTransform(not_device, cv2.DIST_L2, 5)
+
+    # 2. Определяем направление падения тени (в какую сторону от центра масс мыши фон темнее)
+    ys_dev, xs_dev = np.where(device_mask > 0)
+    if len(xs_dev) > 0:
+        cx_dev, cy_dev = float(np.mean(xs_dev)), float(np.mean(ys_dev))
+        ring_zone = (dist_map > 15) & (dist_map < 95)
+        if np.any(ring_zone):
+            ry, rx = np.where(ring_zone)
+            weights = np.maximum(0.0, np.median(L[ring_zone]) - L[ring_zone])
+            if np.sum(weights) > 0:
+                sh_dx = float(np.average(rx - cx_dev, weights=weights))
+                sh_dy = float(np.average(ry - cy_dev, weights=weights))
+                norm = math.hypot(sh_dx, sh_dy) + 1e-5
+                sh_dx, sh_dy = sh_dx / norm, sh_dy / norm
+            else:
+                sh_dx, sh_dy = 0.0, 1.0
+        else:
+            cx_dev, cy_dev, sh_dx, sh_dy = w / 2.0, h / 2.0, 0.0, 1.0
+    else:
+        cx_dev, cy_dev, sh_dx, sh_dy = w / 2.0, h / 2.0, 0.0, 1.0
+
+    # Косинус угла направления от мыши к каждому пикселю (cos > 0.2 означает сторону, куда падает тень)
+    grid_y, grid_x = np.mgrid[0:h, 0:w].astype(np.float32)
+    vec_x, vec_y = grid_x - cx_dev, grid_y - cy_dev
+    vec_len = np.hypot(vec_x, vec_y) + 1e-5
+    cos_shadow = (vec_x * sh_dx + vec_y * sh_dy) / vec_len
+    is_shadow_side = (cos_shadow > 0.15) & (dist_map < 130)
+
+    # 3. Нормированное сглаживание ТОЛЬКО по пикселям фона (без влияния пикселей мыши!)
+    valid_bg = (device_mask == 0).astype(np.float32)
     sw, sh = max(64, int(w * 0.25)), max(64, int(h * 0.25))
-    L_small = cv2.resize(L, (sw, sh), interpolation=cv2.INTER_AREA).astype(np.uint8)
-    dev_small = cv2.resize(device_mask, (sw, sh), interpolation=cv2.INTER_NEAREST)
-    dev_small = cv2.dilate(dev_small, np.ones((5, 5), np.uint8))
+    L_masked_small = cv2.resize(L * valid_bg, (sw, sh), interpolation=cv2.INTER_AREA)
+    W_small = cv2.resize(valid_bg, (sw, sh), interpolation=cv2.INTER_AREA)
 
-    L_bg_only = cv2.inpaint(L_small, dev_small, 5, cv2.INPAINT_TELEA)
-    L_smooth_small = cv2.medianBlur(L_bg_only, 35).astype(np.float32)
-    L_smooth_small = cv2.GaussianBlur(L_smooth_small, (17, 17), 0)
-    L_smooth = cv2.resize(L_smooth_small, (w, h), interpolation=cv2.INTER_LINEAR)
+    L_blur = cv2.GaussianBlur(L_masked_small, (31, 31), 0)
+    W_blur = cv2.GaussianBlur(W_small, (31, 31), 0) + 1e-5
+    L_smooth = cv2.resize(L_blur / W_blur, (w, h), interpolation=cv2.INTER_LINEAR)
 
-    grad_dev = np.abs(L - L_smooth)
-    L_local_25 = cv2.GaussianBlur(L, (25, 25), 0)
-    local_spots = np.abs(L - L_local_25)
+    # Широкие и средние пятна относительно плавного градиента
+    broad_spots = np.abs(L - L_smooth)
+    mid_spots = np.abs(L - cv2.GaussianBlur(L, (29, 29), 0))
 
+    # Мелкая пыль и волоски
     L_u8 = L.astype(np.uint8)
     k_tiny = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (11, 11))
     tiny_dust = cv2.add(
@@ -38,24 +70,38 @@ def find_closed_gradient_anomalies(
         cv2.morphologyEx(L_u8, cv2.MORPH_TOPHAT, k_tiny)
     ).astype(np.float32)
 
-    open_score = np.maximum(np.maximum(grad_dev * 1.25, local_spots * 1.4), tiny_dust * 1.1)
-    shadow_score = np.maximum(local_spots * 1.1, tiny_dust)
+    # 4. Правила по зонам:
+    # - Вплотную к мыши (dist < 22 px): только контрастная пыль (исключаем ложный ход по контуру мыши)
+    # - В секторе падения тени (is_shadow_side): пыль и мелкие пятнышки
+    # - На открытом фоне (вдали от мыши или с освещенной стороны): агрессивно чистим любые пятна и пыль
+    far_open_bg = (dist_map >= 22) & (~is_shadow_side)
 
-    open_thresh = 3.0 if pass_idx == 1 else 2.5
-    shadow_thresh = 5.5 if pass_idx == 1 else 4.8
+    score_map = np.zeros_like(L)
+    # Вплотную к мыши — только резкая пыль
+    near_edge = (dist_map >= 8) & (dist_map < 22)
+    score_map[near_edge] = tiny_dust[near_edge] * 0.85
 
-    mask_open = np.where((open_bg_mask > 0) & (open_score > open_thresh), 255, 0).astype(np.uint8)
-    mask_shadow = np.where((shadow_mask > 0) & (shadow_score > shadow_thresh), 255, 0).astype(np.uint8)
+    # В секторе тени — пыль + аккуратно средние пятна
+    score_map[is_shadow_side & (dist_map >= 22)] = np.maximum(
+        tiny_dust[is_shadow_side & (dist_map >= 22)],
+        mid_spots[is_shadow_side & (dist_map >= 22)] * 0.9
+    )
 
-    combined_mask = cv2.bitwise_or(mask_open, mask_shadow)
-    safe_dev_zone = cv2.dilate(device_mask, np.ones((13, 13), np.uint8))
-    combined_mask[safe_dev_zone > 0] = 0
+    # На чистом фоне — полная уверенность: ловим и пыль, и широкие размытые пятна
+    score_map[far_open_bg] = np.maximum(
+        np.maximum(broad_spots[far_open_bg] * 1.35, mid_spots[far_open_bg] * 1.45),
+        tiny_dust[far_open_bg] * 1.2
+    )
+
+    thresh_val = 3.2 if pass_idx == 1 else 2.7
+    combined_mask = np.where(score_map > thresh_val, 255, 0).astype(np.uint8)
+    combined_mask[dist_map < 8] = 0
 
     combined_mask = cv2.morphologyEx(combined_mask, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)))
     contours, _ = cv2.findContours(combined_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
 
     defects = []
-    border_margin = 6
+    border_margin = 8
 
     for cnt in contours:
         area = cv2.contourArea(cnt)
@@ -68,25 +114,27 @@ def find_closed_gradient_anomalies(
 
         (cx, cy), radius = cv2.minEnclosingCircle(cnt)
         ix, iy = int(cx), int(cy)
-        in_shadow = shadow_mask[iy, ix] > 0
+        d_here = float(dist_map[iy, ix])
 
-        if (in_shadow and area > 240) or (not in_shadow and area > 18000):
+        # В секторе тени ограничиваем размер пятна, вдали от мыши разрешаем крупные пятна
+        if is_shadow_side[iy, ix] and area > 260:
+            continue
+        if area > 20000:
             continue
 
-        # Храним только маленький вырезанный прямоугольник (bbox), а не массив на весь экран (экономит 3.5 ГБ ОЗУ)
         pad = 5
         bx1, by1 = max(0, x - pad), max(0, y - pad)
         bx2, by2 = min(w, x + bw + pad), min(h, y + bh + pad)
-
-        if np.any(safe_dev_zone[by1:by2, bx1:bx2] > 0):
-            continue
 
         local_mask = np.zeros((by2 - by1, bx2 - bx1), dtype=np.uint8)
         shifted_cnt = cnt - np.array([bx1, by1])
         cv2.drawContours(local_mask, [shifted_cnt], -1, 255, thickness=cv2.FILLED)
         local_mask = cv2.dilate(local_mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7)))
 
-        severity = float(np.max(open_score[by1:by2, bx1:bx2][local_mask > 0])) if np.any(local_mask > 0) else 0.0
+        # Приоритет отдаем объектам дальше от мыши и более заметным пятнам
+        dist_weight = min(2.5, 0.7 + d_here / 150.0)
+        severity = float(np.max(score_map[by1:by2, bx1:bx2][local_mask > 0])) * dist_weight
+
         defects.append({
             "cx": ix,
             "cy": iy,
@@ -101,7 +149,7 @@ def find_closed_gradient_anomalies(
         return []
 
     defects.sort(key=lambda d: d["severity"] * math.sqrt(d["area"]), reverse=True)
-    defects = defects[:120]
+    defects = defects[:90]
 
     ordered = [defects.pop(0)]
     while defects:
