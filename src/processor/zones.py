@@ -11,9 +11,9 @@ def adjust_gamma(image: np.ndarray, gamma: float = 0.40) -> np.ndarray:
     table = np.array([((i / 255.0) ** inv_gamma) * 255 for i in np.arange(0, 256)]).astype("uint8")
     return cv2.LUT(image, table)
 
-def segment_three_zones(img: np.ndarray, device_padding: int = 10) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def segment_three_zones(img: np.ndarray, device_padding: int = 3) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     h, w = img.shape[:2]
-    blurred = cv2.GaussianBlur(img, (15, 15), 0)
+    blurred = cv2.GaussianBlur(img, (9, 9), 0)
     lab = cv2.cvtColor(blurred, cv2.COLOR_BGR2LAB)
     L, A, B = cv2.split(lab)
 
@@ -23,7 +23,8 @@ def segment_three_zones(img: np.ndarray, device_padding: int = 10) -> tuple[np.n
     bg_b = np.median(border_b)
 
     color_diff = np.hypot(A.astype(np.float32) - bg_a, B.astype(np.float32) - bg_b)
-    raw_dev = np.where((color_diff > 2.8) | (L < 105), 255, 0).astype(np.uint8)
+    # Отсекаем корпус (color_diff > 2.8) и темный провод/контактную тень под самым днищем (L < 95)
+    raw_dev = np.where((color_diff > 2.8) | (L < 95), 255, 0).astype(np.uint8)
 
     num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(raw_dev, connectivity=8)
     clean_dev = np.zeros((h, w), dtype=np.uint8)
@@ -31,14 +32,15 @@ def segment_three_zones(img: np.ndarray, device_padding: int = 10) -> tuple[np.n
         if stats[i, cv2.CC_STAT_AREA] > 1500:
             clean_dev[labels == i] = 255
 
-    close_k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (45, 45))
+    # Закрываем внутренние теневые выемки корпуса без раздувания внешних границ
+    close_k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (35, 35))
     clean_dev = cv2.morphologyEx(clean_dev, cv2.MORPH_CLOSE, close_k)
 
     contours, _ = cv2.findContours(clean_dev, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     cv2.drawContours(clean_dev, contours, -1, 255, thickness=cv2.FILLED)
 
-    # Компактный отступ 10 px вокруг корпуса, чтобы убирать пыль вплотную к краю джойстика
-    pad = max(8, min(int(device_padding), 12))
+    # Ювелирный защитный отступ 3 px — открывает пыль вплотную к джойстику и кабелю
+    pad = max(3, min(int(device_padding), 5))
     device_mask = cv2.dilate(clean_dev, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (pad * 2 + 1, pad * 2 + 1)))
 
     near_dev = cv2.dilate(device_mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (141, 141)))
