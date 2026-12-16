@@ -22,19 +22,17 @@ def peel_clean_defect(
     pass_label: str
 ):
     h, w = working_img.shape[:2]
-    obj_mask = defect["mask"]
+    bx1, by1, bx2, by2 = defect["bbox"]
+    local_mask = defect["local_mask"]
     cx, cy, radius = defect["cx"], defect["cy"], defect["radius"]
 
-    ys, xs = np.where(obj_mask > 0)
-    if len(xs) == 0:
-        return
-
-    pad = max(24, int(radius * 0.8))
-    x1, y1 = max(0, int(xs.min()) - pad), max(0, int(ys.min()) - pad)
-    x2, y2 = min(w, int(xs.max()) + pad + 1), min(h, int(ys.max()) + pad + 1)
+    pad = max(20, int(radius * 0.75))
+    x1, y1 = max(0, bx1 - pad), max(0, by1 - pad)
+    x2, y2 = min(w, bx2 + pad), min(h, by2 + pad)
 
     roi_img = working_img[y1:y2, x1:x2].copy()
-    roi_mask = obj_mask[y1:y2, x1:x2].copy()
+    roi_mask = np.zeros((y2 - y1, x2 - x1), dtype=np.uint8)
+    roi_mask[by1 - y1:by2 - y1, bx1 - x1:bx2 - x1] = local_mask
     roi_dev = device_mask[y1:y2, x1:x2]
 
     ring = cv2.dilate(roi_mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (17, 17)))
