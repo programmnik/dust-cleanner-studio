@@ -27,7 +27,7 @@ def calculate_optimal_workers(user_max: int = 8, adaptive: bool = True, has_vide
     max_by_half_ram = max(1, half_avail_mb // ram_per_worker)
 
     # Жесткий безопасный потолок для защиты от systemd-oomd в Ubuntu
-    safe_ceiling = 2 if has_video else 4
+    safe_ceiling = 1
 
     warning_msg = None
     if avail_mb < MIN_SAFE_FREE_MB:
