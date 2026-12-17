@@ -1,5 +1,7 @@
 import os
 import gc
+import urllib.request
+import urllib.error
 import cv2
 import numpy as np
 
@@ -26,63 +28,60 @@ def adjust_gamma(image: np.ndarray, gamma: float = 0.40) -> np.ndarray:
     table = np.array([((i / 255.0) ** inv_gamma) * 255 for i in np.arange(0, 256)]).astype("uint8")
     return cv2.LUT(image, table)
 
-def _snap_universal_bevel_contours(img: np.ndarray, mask: np.ndarray) -> tuple[np.ndarray, int]:
+def _call_huggingface_segmentation_api(img_bgr: np.ndarray, token: str, model_id: str) -> np.ndarray:
     """
-    Универсальная доводка края для мыши ЛЮБОЙ формы (прямоугольной, круглой, обтекаемой)
-    и ЛЮБОГО цвета (белой, чёрной, цветной):
-    ищет любые протяжённые дуги/линии сгиба в полосе 0.9% от размера кадра снаружи маски
-    и плавно присоединяет их к корпусу без волн.
+    Отправляет изображение (до 1600px) в бесплатный Hugging Face Inference API
+    (модель briaai/RMBG-2.0 или ZhengPeng7/BiRefNet) и возвращает точную альфа-маску
+    без нагрузки на ОЗУ локального компьютера.
     """
-    h, w = img.shape[:2]
-    band_r = max(22, int(round(max(w, h) * 0.0085)))
-    outer_band = (cv2.dilate(mask, np.ones((band_r * 2 + 1, band_r * 2 + 1), np.uint8)) > 0) & (mask == 0)
+    h, w = img_bgr.shape[:2]
+    scale = min(1.0, 1600.0 / max(w, h))
+    sw, sh = int(w * scale), int(h * scale)
+    send_img = cv2.resize(img_bgr, (sw, sh), interpolation=cv2.INTER_AREA)
 
-    # Используем градиент в цветовом пространстве LAB (чувствителен и к белым граням, и к цвету)
-    lab = cv2.cvtColor(cv2.GaussianBlur(img, (5, 5), 0), cv2.COLOR_BGR2LAB)
-    L, A, B = cv2.split(lab)
+    ok, buf = cv2.imencode(".jpg", send_img, [cv2.IMWRITE_JPEG_QUALITY, 92])
+    if not ok:
+        raise RuntimeError("Ошибка кодирования JPEG для API")
 
-    # Адаптивный Canny по статистике яркости и цветности текущего кадра
-    med_L = max(20.0, float(np.median(L)))
-    edges_L = cv2.Canny(L, int(med_L * 0.12), int(med_L * 0.28))
-    edges_A = cv2.Canny(A, 8, 22)
-    edges_B = cv2.Canny(B, 8, 22)
+    url = f"https://huggingface.co{model_id}"
+    req = urllib.request.Request(
+        url,
+        data=buf.tobytes(),
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "image/jpeg",
+            "x-wait-for-model": "true"
+        },
+        method="POST"
+    )
 
-    edges = cv2.bitwise_or(edges_L, cv2.bitwise_or(edges_A, edges_B))
-    edges[~outer_band] = 0
+    with urllib.request.urlopen(req, timeout=45) as resp:
+        resp_bytes = resp.read()
 
-    # Склеиваем близкие звенья дуги/линии края
-    edges_closed = cv2.morphologyEx(edges, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9)))
+    arr = np.frombuffer(resp_bytes, dtype=np.uint8)
+    decoded = cv2.imdecode(arr, cv2.IMREAD_UNCHANGED)
+    if decoded is None:
+        raise RuntimeError("API вернул некорректное изображение")
 
-    # Отбираем только протяжённые физические рёбра/дуги корпуса (длина дуги >= 45 px), игнорируя мелкую пыль
-    min_arc = max(45.0, max(w, h) * 0.012)
-    cnts, _ = cv2.findContours(edges_closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    edge_canvas = np.zeros_like(mask)
-    has_edges = False
-    for c in cnts:
-        if cv2.arcLength(c, closed=False) >= min_arc:
-            cv2.drawContours(edge_canvas, [c], -1, 255, thickness=4)
-            has_edges = True
+    # Если вернулся RGBA PNG — берём альфа-канал, если grayscale маска — берём её
+    if decoded.ndim == 3 and decoded.shape[2] == 4:
+        alpha_small = decoded[:, :, 3]
+    elif decoded.ndim == 3:
+        alpha_small = cv2.cvtColor(decoded, cv2.COLOR_BGR2GRAY)
+    else:
+        alpha_small = decoded
 
-    added_px = 0
-    if has_edges:
-        combined = cv2.bitwise_or(mask, edge_canvas)
-        close_k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (band_r, band_r))
-        healed = cv2.morphologyEx(combined, cv2.MORPH_CLOSE, close_k)
-        added_px = max(0, int(np.sum(healed > 0)) - int(np.sum(mask > 0)))
-        if added_px > 0:
-            mask = healed
+    return cv2.resize(alpha_small, (w, h), interpolation=cv2.INTER_LINEAR)
 
-    return mask, added_px
-
-def segment_three_zones(img: np.ndarray, device_padding: int = 4, audit_info: dict | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def _run_local_isnet(img_bgr: np.ndarray) -> np.ndarray:
     from rembg import remove
 
-    h, w = img.shape[:2]
+    h, w = img_bgr.shape[:2]
     scale = min(1.0, 1024.0 / max(w, h))
     sw, sh = int(w * scale), int(h * scale)
-    small_bgr = cv2.resize(img, (sw, sh), interpolation=cv2.INTER_AREA)
-
+    small_bgr = cv2.resize(img_bgr, (sw, sh), interpolation=cv2.INTER_AREA)
     small_rgb = cv2.cvtColor(small_bgr, cv2.COLOR_BGR2RGB)
+
     alpha_small = remove(
         small_rgb,
         session=get_rembg_session(),
@@ -91,11 +90,37 @@ def segment_three_zones(img: np.ndarray, device_padding: int = 4, audit_info: di
     )
     if alpha_small.ndim == 3:
         alpha_small = alpha_small[:, :, 0]
+    return cv2.resize(alpha_small, (w, h), interpolation=cv2.INTER_LINEAR)
 
-    alpha_full = cv2.resize(alpha_small, (w, h), interpolation=cv2.INTER_LINEAR)
-    del small_bgr, small_rgb, alpha_small
+def segment_three_zones(
+    img: np.ndarray,
+    device_padding: int = 3,
+    audit_info: dict | None = None,
+    seg_mode: int = 0,
+    hf_token: str = "",
+    hf_model: str = "briaai/RMBG-2.0"
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    h, w = img.shape[:2]
+    alpha_full = None
+    source_label = ""
 
-    raw_dev = np.where(alpha_full >= 60, 255, 0).astype(np.uint8)
+    # seg_mode: 0 = Авто (API -> локально), 1 = Только API, 2 = Только локально
+    if seg_mode in (0, 1) and hf_token:
+        try:
+            alpha_full = _call_huggingface_segmentation_api(img, hf_token, hf_model)
+            source_label = f"Cloud API ({hf_model})"
+        except Exception as e:
+            if seg_mode == 1:
+                raise RuntimeError(f"Ошибка облачного API ({hf_model}): {e}")
+            source_label = f"Local fallback (API err: {str(e)[:45]})"
+
+    if alpha_full is None:
+        alpha_full = _run_local_isnet(img)
+        if not source_label:
+            source_label = "Local isnet-general-use"
+
+    # Уверенный порог альфа-канала (для RMBG-2.0/BiRefNet 110 держит ровный край и светлые скосы)
+    raw_dev = np.where(alpha_full >= 110, 255, 0).astype(np.uint8)
     del alpha_full
 
     min_obj_area = max(500, int(w * h * 0.0001))
@@ -106,24 +131,18 @@ def segment_three_zones(img: np.ndarray, device_padding: int = 4, audit_info: di
         valid_labels[1:] = np.where(areas > min_obj_area, 255, 0)
     clean_dev = valid_labels[labels]
 
+    # Заливаем только замкнутые внутренние полости корпуса
     inv_dev = cv2.bitwise_not(clean_dev)
     ff_mask = np.zeros((h + 2, w + 2), dtype=np.uint8)
     cv2.floodFill(inv_dev, ff_mask, (0, 0), 128)
     interior_holes = np.where(inv_dev == 255, 255, 0).astype(np.uint8)
     clean_dev = cv2.bitwise_or(clean_dev, interior_holes)
 
-    # Универсальная доводка края для мыши любой формы и цвета
-    clean_dev, snapped_px = _snap_universal_bevel_contours(img, clean_dev)
-
-    # Плавное сглаживание контура без волн (GaussianBlur + порог 128)
-    smooth_dev = cv2.GaussianBlur(clean_dev, (13, 13), 0)
-    smooth_dev = np.where(smooth_dev >= 128, 255, 0).astype(np.uint8)
-
-    pad = max(3, min(int(device_padding), 6))
-    device_mask = cv2.dilate(smooth_dev, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (pad * 2 + 1, pad * 2 + 1)))
+    pad = max(1, min(int(device_padding), 12))
+    device_mask = cv2.dilate(clean_dev, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (pad * 2 + 1, pad * 2 + 1)))
 
     if audit_info is not None:
-        audit_info["mask_boundary_test"] = f"Universal LAB-Canny + isnet (+{snapped_px} px, pad={pad}px)"
+        audit_info["mask_boundary_test"] = f"{source_label} (pad={pad}px)"
 
     shadow_span = max(120, int(max(w, h) * 0.055))
     sh_k = (shadow_span // 2) * 2 + 1

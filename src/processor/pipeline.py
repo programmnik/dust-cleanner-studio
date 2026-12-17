@@ -26,7 +26,7 @@ def process_single_image(task_data: dict) -> dict:
         return {"file": input_path.name, "status": "error", "msg": "Не удалось открыть файл"}
 
     h, w = img.shape[:2]
-    mask_audit = {}; device_mask, shadow_mask, open_bg_mask = segment_three_zones(img, device_padding=device_padding, audit_info=mask_audit)
+    mask_audit = {}; device_mask, shadow_mask, open_bg_mask = segment_three_zones(img, device_padding=device_padding, audit_info=mask_audit, seg_mode=int(task_data.get("seg_mode", 0)), hf_token=task_data.get("hf_token", ""), hf_model=task_data.get("hf_model", "briaai/RMBG-2.0"))
 
     if mask_preview_only:
         dbg = dict(mask_audit)
