@@ -11,9 +11,8 @@ def adjust_gamma(image: np.ndarray, gamma: float = 0.40) -> np.ndarray:
     table = np.array([((i / 255.0) ** inv_gamma) * 255 for i in np.arange(0, 256)]).astype("uint8")
     return cv2.LUT(image, table)
 
-def segment_three_zones(img: np.ndarray, device_padding: int = 6) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def segment_three_zones(img: np.ndarray, device_padding: int = 4) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     h, w = img.shape[:2]
-    # Строим маску на уменьшенной в 2 раза копии — экономит 75% ОЗУ и ускоряет в 4 раза
     sw, sh = w // 2, h // 2
     small_img = cv2.resize(img, (sw, sh), interpolation=cv2.INTER_AREA)
     lab = cv2.cvtColor(cv2.GaussianBlur(small_img, (5, 5), 0), cv2.COLOR_BGR2LAB).astype(np.float32)
@@ -41,12 +40,13 @@ def segment_three_zones(img: np.ndarray, device_padding: int = 6) -> tuple[np.nd
     color_dist = np.hypot(A - bg_A, B - bg_B) / std_AB
     luma_dist = np.abs(L - bg_L) / std_L
 
-    is_sharp_edge = grad_mag > (bg_grad * 2.2)
+    is_sharp_edge = grad_mag > (bg_grad * 2.3)
     is_colored_body = color_dist > 4.5
     is_opaque_dark = (L < bg_L * 0.45) & (luma_dist > 12.0)
 
     barrier = np.where(is_sharp_edge | is_colored_body | is_opaque_dark, 255, 0).astype(np.uint8)
-    barrier = cv2.morphologyEx(barrier, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)))
+    # Минимальное закрытие (3x3), чтобы не схлопывать узкие просветы между витками кабеля
+    barrier = cv2.morphologyEx(barrier, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)))
 
     ff_img = barrier.copy()
     ff_mask = np.zeros((sh + 2, sw + 2), dtype=np.uint8)
@@ -55,9 +55,16 @@ def segment_three_zones(img: np.ndarray, device_padding: int = 6) -> tuple[np.nd
         if ff_img[sy, sx] == 0:
             cv2.floodFill(ff_img, ff_mask, (sx, sy), 128)
 
+    # Также запускаем floodFill из всех светлых внутренних карманов между проводами,
+    # где цвет совпадает с фоном (color_dist < 2.5 и L близко к bg_L)
+    pocket_seeds_y, pocket_seeds_x = np.where((ff_img == 0) & (color_dist < 2.5) & (L > bg_L * 0.72))
+    for idx in range(0, len(pocket_seeds_x), 15):
+        px, py = int(pocket_seeds_x[idx]), int(pocket_seeds_y[idx])
+        if ff_img[py, px] == 0:
+            cv2.floodFill(ff_img, ff_mask, (px, py), 128)
+
     raw_dev = np.where(ff_img != 128, 255, 0).astype(np.uint8)
 
-    # Векторная фильтрация связных компонент без циклов по пикселям
     num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(raw_dev, connectivity=8)
     valid_labels = np.zeros(num_labels, dtype=np.uint8)
     if num_labels > 1:
@@ -67,10 +74,11 @@ def segment_three_zones(img: np.ndarray, device_padding: int = 6) -> tuple[np.nd
 
     clean_dev = cv2.resize(clean_dev_small, (w, h), interpolation=cv2.INTER_NEAREST)
 
-    pad = max(5, min(int(device_padding), 8))
+    # Ювелирный буфер 3 px — не задевает кабель, но открывает карманы между проводами
+    pad = max(3, min(int(device_padding), 5))
     device_mask = cv2.dilate(clean_dev, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (pad * 2 + 1, pad * 2 + 1)))
 
-    near_dev = cv2.dilate(device_mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (161, 161)))
+    near_dev = cv2.dilate(device_mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (261, 261)))
     shadow_mask = cv2.bitwise_and(near_dev, cv2.bitwise_not(device_mask))
     open_bg_mask = cv2.bitwise_and(cv2.bitwise_not(near_dev), cv2.bitwise_not(device_mask))
 
