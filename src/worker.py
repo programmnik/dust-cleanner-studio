@@ -1,4 +1,5 @@
 import gc
+from pathlib import Path
 import multiprocessing as mp
 from concurrent.futures import ProcessPoolExecutor, wait, FIRST_COMPLETED
 from PySide6.QtCore import QThread, Signal
@@ -22,7 +23,6 @@ class BatchWorker(QThread):
         completed = 0
         ctx = mp.get_context("spawn")
         task_iter = iter(self.tasks)
-        max_in_flight = self.max_workers * 2
 
         with ProcessPoolExecutor(
             max_workers=self.max_workers,
@@ -31,9 +31,12 @@ class BatchWorker(QThread):
         ) as executor:
             in_flight = {}
 
-            for _ in range(min(max_in_flight, total)):
+            # Выдаём строго по 1 уникальному фото на каждый свободный воркер
+            for _ in range(min(self.max_workers, total)):
                 t = next(task_iter, None)
                 if t is not None:
+                    fname = Path(t["input_path"]).name
+                    self.progress_updated.emit(completed, total, f"▶ В работе: {fname}")
                     in_flight[executor.submit(process_single_image, t)] = t
 
             while in_flight:
@@ -61,6 +64,8 @@ class BatchWorker(QThread):
                     if not self._is_cancelled:
                         next_t = next(task_iter, None)
                         if next_t is not None:
+                            fname = Path(next_t["input_path"]).name
+                            self.progress_updated.emit(completed, total, f"▶ В работе: {fname}")
                             in_flight[executor.submit(process_single_image, next_t)] = next_t
 
                 gc.collect()
