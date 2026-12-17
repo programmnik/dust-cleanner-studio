@@ -19,7 +19,7 @@ def process_single_image(task_data: dict) -> dict:
     record_video = task_data["record_video"]
     mask_preview_only = task_data.get("mask_preview_only", False)
     gamma_val = float(task_data.get("gamma", 0.40))
-    device_padding = max(2, int(task_data.get("padding", 4)))
+    device_padding = max(1, int(task_data.get("padding", 2)))
 
     img = cv2.imread(str(input_path))
     if img is None:

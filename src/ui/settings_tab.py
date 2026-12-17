@@ -32,8 +32,8 @@ class SettingsTab(QWidget):
         self.spin_gamma.setValue(0.40)
 
         self.spin_padding = QSpinBox()
-        self.spin_padding.setRange(10, 150)
-        self.spin_padding.setValue(12)
+        self.spin_padding.setRange(1, 50)
+        self.spin_padding.setValue(2)
         self.spin_padding.setSuffix(" px")
 
         btn_save = QPushButton("Сохранить настройки")
