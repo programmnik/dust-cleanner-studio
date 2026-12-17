@@ -25,7 +25,7 @@ def _fit_plane_patch(roi_img: np.ndarray, roi_mask: np.ndarray, ring_mask: np.nd
         vals = roi_img[ry, rx, ch].astype(np.float32)
         coeffs, _, _, _ = np.linalg.lstsq(A_fit, vals, rcond=None)
         pred = A_pred @ coeffs
-        residual_std = min(1.8, max(0.4, float(np.std(vals - (A_fit @ coeffs))) * 0.7))
+        residual_std = min(1.5, max(0.35, float(np.std(vals - (A_fit @ coeffs))) * 0.65))
         noise = np.random.normal(0, residual_std, size=len(pred)).astype(np.float32)
         result[my, mx, ch] = np.clip(pred + noise, 0, 255).astype(np.uint8)
 
@@ -58,7 +58,7 @@ def peel_clean_defect(
     is_surgical = defect.get("surgical", False)
     contrast = defect.get("contrast", 2.0)
 
-    pad = 10 if is_surgical else max(20, int(radius * 0.75))
+    pad = 10 if is_surgical else max(18, int(radius * 0.7))
     x1, y1 = max(0, bx1 - pad), max(0, by1 - pad)
     x2, y2 = min(w, bx2 + pad), min(h, by2 + pad)
 
@@ -71,7 +71,7 @@ def peel_clean_defect(
     if not np.any(roi_mask > 0):
         return
 
-    ring_sz = 11 if is_surgical else 17
+    ring_sz = 11 if is_surgical else 15
     ring = cv2.dilate(roi_mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (ring_sz, ring_sz)))
     ring = cv2.bitwise_and(ring, cv2.bitwise_not(roi_mask))
     ring = cv2.bitwise_and(ring, cv2.bitwise_not(roi_dev))
@@ -82,19 +82,19 @@ def peel_clean_defect(
         temp_src = roi_img.copy()
         if np.any(ring > 0) and np.any(roi_dev > 0):
             temp_src[roi_dev > 0] = np.median(roi_img[ring > 0], axis=0).astype(np.uint8)
-        inpaint_r = min(14, max(5, int(radius * 0.35)))
+        inpaint_r = min(10, max(4, int(radius * 0.3)))
         target_clean_roi = cv2.inpaint(temp_src, roi_mask, inpaint_r, cv2.INPAINT_TELEA)
 
     min_steps = 8 if (is_surgical or contrast > 3.5) else 4
     max_steps = 16 if (is_surgical or contrast > 3.5) else 8
 
-    # Более компактное стартовое перо: до 4 px в хирургической зоне и до 12 px на открытом фоне
+    # Более тонкое и деликатное перо (до 3 px у мыши, до 7 px на крупных пятнах)
     if is_surgical:
-        start_brush_r = max(2, min(4, int(radius * 0.4)))
+        start_brush_r = max(2, min(3, int(radius * 0.35)))
         end_brush_r = 2
     else:
-        start_brush_r = max(4, min(12, int(radius * 0.3)))
-        end_brush_r = 3
+        start_brush_r = max(3, min(7, int(radius * 0.22)))
+        end_brush_r = 2
 
     local_cx = cx - x1
     local_cy = cy - y1
@@ -102,14 +102,12 @@ def peel_clean_defect(
     dist_from_center = np.hypot(xx - local_cx, yy - local_cy)
     max_r = max(2.0, float(radius))
 
-    # Находим направление от мыши к центру пылинки, чтобы возле мышки заходить только с открытых боков грязи
     dev_ys, dev_xs = np.where(roi_dev > 0)
     near_device = len(dev_xs) > 0
     if near_device:
         away_x = local_cx - float(np.mean(dev_xs))
         away_y = local_cy - float(np.mean(dev_ys))
         away_angle = math.atan2(away_y, away_x)
-        # Проекция каждого пикселя на вектор «от мыши» (> 0 означает открытый бок грязи, вдали от корпуса)
         vec_x = xx - local_cx
         vec_y = yy - local_cy
         open_side_proj = vec_x * math.cos(away_angle) + vec_y * math.sin(away_angle)
@@ -127,7 +125,6 @@ def peel_clean_defect(
         inner_bound = max_r * max(0.0, 1.0 - progress * 1.15)
         ring_step_mask = np.where((roi_mask > 0) & (dist_from_center >= inner_bound), 255, 0).astype(np.uint8)
 
-        # Если пылинка у мышки — на первых кругах снимаем слои только с открытых боков (не со стороны мыши)
         if near_device and progress < 0.75:
             side_cutoff = -max_r * (0.2 + 0.8 * progress)
             ring_step_mask[open_side_proj < side_cutoff] = 0
@@ -145,7 +142,6 @@ def peel_clean_defect(
         if write_frame_cb is not None:
             spiral_r = max(0.5, max_r * (1.0 - 0.85 * progress))
             if near_device:
-                # Качающаяся дуга ±110° строго по открытым бокам соринки, не заходя со стороны корпуса
                 arc_angle = away_angle + math.sin(step * 1.3) * (math.pi * 0.6)
             else:
                 arc_angle = step * (math.pi / 2.0) + random.uniform(-0.15, 0.15)
@@ -158,6 +154,6 @@ def peel_clean_defect(
             if dirty_area == 0:
                 break
 
-    final_alpha = cv2.GaussianBlur(roi_mask.astype(np.float32) / 255.0, (3, 3), 0)[:, :, None]
+    final_alpha = cv2.GaussianBlur(roi_mask.astype(np.float32) / 255.0, (5, 5), 0)[:, :, None]
     roi_img = (target_clean_roi.astype(np.float32) * final_alpha + roi_img.astype(np.float32) * (1.0 - final_alpha)).astype(np.uint8)
     working_img[y1:y2, x1:x2] = roi_img
