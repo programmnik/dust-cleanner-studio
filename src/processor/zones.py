@@ -30,20 +30,20 @@ def adjust_gamma(image: np.ndarray, gamma: float = 0.40) -> np.ndarray:
 
 def _call_huggingface_segmentation_api(img_bgr: np.ndarray, token: str, model_id: str) -> np.ndarray:
     """
-    Отправляет изображение (до 1600px) в бесплатный Hugging Face Inference API
-    (модель briaai/RMBG-2.0 или ZhengPeng7/BiRefNet) и возвращает точную альфа-маску
-    без нагрузки на ОЗУ локального компьютера.
+    Отправляет изображение (до 1600px) в актуальный Hugging Face Inference Router
+    (https://huggingface.co...) и возвращает альфа-маску.
     """
     h, w = img_bgr.shape[:2]
     scale = min(1.0, 1600.0 / max(w, h))
     sw, sh = int(w * scale), int(h * scale)
     send_img = cv2.resize(img_bgr, (sw, sh), interpolation=cv2.INTER_AREA)
 
-    ok, buf = cv2.imencode(".jpg", send_img, [cv2.IMWRITE_JPEG_QUALITY, 92])
+    ok, buf = cv2.imencode(".jpg", send_img, [cv2.IMWRITE_JPEG_QUALITY, 94])
     if not ok:
         raise RuntimeError("Ошибка кодирования JPEG для API")
 
-    url = f"https://huggingface.co{model_id}"
+    clean_model = model_id.strip().strip("/")
+    url = f"https://huggingface.co{clean_model}"
     req = urllib.request.Request(
         url,
         data=buf.tobytes(),
@@ -55,15 +55,18 @@ def _call_huggingface_segmentation_api(img_bgr: np.ndarray, token: str, model_id
         method="POST"
     )
 
-    with urllib.request.urlopen(req, timeout=45) as resp:
-        resp_bytes = resp.read()
+    try:
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            resp_bytes = resp.read()
+    except urllib.error.HTTPError as e:
+        err_body = e.read().decode("utf-8", errors="ignore")[:120]
+        raise RuntimeError(f"HTTP {e.code}: {err_body}")
 
     arr = np.frombuffer(resp_bytes, dtype=np.uint8)
     decoded = cv2.imdecode(arr, cv2.IMREAD_UNCHANGED)
     if decoded is None:
-        raise RuntimeError("API вернул некорректное изображение")
+        raise RuntimeError("API вернул не изображение (проверьте модель или токен)")
 
-    # Если вернулся RGBA PNG — берём альфа-канал, если grayscale маска — берём её
     if decoded.ndim == 3 and decoded.shape[2] == 4:
         alpha_small = decoded[:, :, 3]
     elif decoded.ndim == 3:
@@ -98,28 +101,31 @@ def segment_three_zones(
     audit_info: dict | None = None,
     seg_mode: int = 0,
     hf_token: str = "",
-    hf_model: str = "briaai/RMBG-2.0"
+    hf_model: str = "ZhengPeng7/BiRefNet"
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     h, w = img.shape[:2]
     alpha_full = None
     source_label = ""
 
-    # seg_mode: 0 = Авто (API -> локально), 1 = Только API, 2 = Только локально
-    if seg_mode in (0, 1) and hf_token:
-        try:
-            alpha_full = _call_huggingface_segmentation_api(img, hf_token, hf_model)
-            source_label = f"Cloud API ({hf_model})"
-        except Exception as e:
+    if seg_mode in (0, 1):
+        if not hf_token:
             if seg_mode == 1:
-                raise RuntimeError(f"Ошибка облачного API ({hf_model}): {e}")
-            source_label = f"Local fallback (API err: {str(e)[:45]})"
+                raise RuntimeError("Не указан HuggingFace API Token во вкладке Настройки!")
+            source_label = "Local isnet (нет токена HF)"
+        else:
+            try:
+                alpha_full = _call_huggingface_segmentation_api(img, hf_token, hf_model)
+                source_label = f"Cloud API ({hf_model})"
+            except Exception as e:
+                if seg_mode == 1:
+                    raise RuntimeError(f"Ошибка облачного API: {e}")
+                source_label = f"Local fallback ({str(e)[:60]})"
 
     if alpha_full is None:
         alpha_full = _run_local_isnet(img)
         if not source_label:
             source_label = "Local isnet-general-use"
 
-    # Уверенный порог альфа-канала (для RMBG-2.0/BiRefNet 110 держит ровный край и светлые скосы)
     raw_dev = np.where(alpha_full >= 110, 255, 0).astype(np.uint8)
     del alpha_full
 
@@ -131,7 +137,6 @@ def segment_three_zones(
         valid_labels[1:] = np.where(areas > min_obj_area, 255, 0)
     clean_dev = valid_labels[labels]
 
-    # Заливаем только замкнутые внутренние полости корпуса
     inv_dev = cv2.bitwise_not(clean_dev)
     ff_mask = np.zeros((h + 2, w + 2), dtype=np.uint8)
     cv2.floodFill(inv_dev, ff_mask, (0, 0), 128)
