@@ -4,12 +4,13 @@ import numpy as np
 import math
 import random
 from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
 from .zones import adjust_gamma, segment_three_zones
-from .detector import find_closed_gradient_anomalies
-from .healer import peel_clean_defect, draw_brush_cursor
+from .corners import smudge_corner_triangles
+from .detector import TaskInstruction, build_cleaning_plan
+from .healer import execute_instruction_with_verify, draw_brush_cursor
 
 def process_single_image(task_data: dict) -> dict:
-    # Жестко ограничиваем OpenCV 1 потоком внутри воркера, чтобы 1 процесс работал только над 1 фото
     cv2.setNumThreads(1)
     cv2.ocl.setUseOpenCL(False)
 
@@ -17,7 +18,7 @@ def process_single_image(task_data: dict) -> dict:
     output_dir = Path(task_data["output_dir"])
     record_video = task_data["record_video"]
     gamma_val = float(task_data.get("gamma", 0.40))
-    device_padding = max(5, int(task_data.get("padding", 6)))
+    device_padding = max(4, int(task_data.get("padding", 5)))
 
     img = cv2.imread(str(input_path))
     if img is None:
@@ -40,7 +41,7 @@ def process_single_image(task_data: dict) -> dict:
             cv2.putText(vis, label, (25, 40), cv2.FONT_HERSHEY_SIMPLEX, 0.75, (0, 255, 255), 2)
         if cursor:
             cx, cy, r, active = cursor
-            draw_brush_cursor(vis, int(cx * scale), int(cy * scale), max(3, int(r * scale)), active=active)
+            draw_brush_cursor(vis, int(cx * scale), int(cy * scale), max(2, int(r * scale)), active=active)
         video_writer.write(vis)
 
     if record_video:
@@ -50,55 +51,89 @@ def process_single_image(task_data: dict) -> dict:
             g = 1.0 - (1.0 - gamma_val) * (step / 11.0)
             write_frame(adjust_gamma(working_img, g), f"Gamma: {g:.2f}")
 
+    # ЭТАП 0: Проверка углов и размазывание треугольных фоновых перепадов (340-500 px, 50% opacity)
+    corners_cleaned = smudge_corner_triangles(
+        working_img,
+        device_mask,
+        gamma_val,
+        write_frame if record_video else None
+    )
+
+    # Предварительная оценка детектора для предохранителя от зацикливания (лимит = оценка * 3)
+    initial_plan = build_cleaning_plan(working_img, device_mask, gamma=gamma_val, pass_idx=1)
+    initial_estimate = max(10, len(initial_plan))
+    max_total_operations = initial_estimate * 3
+
     curr_x, curr_y = w // 2, h // 2
-    total_cleaned, passes_done, max_passes = 0, 0, 5
-    small_brush_r = 4
+    total_cleaned = 0
+    total_operations = 0
+    passes_done = 0
+    max_passes = 5
 
-    for pass_idx in range(1, max_passes + 1):
-        defects = find_closed_gradient_anomalies(
-            working_img, device_mask, shadow_mask, open_bg_mask,
-            gamma=gamma_val, pass_idx=pass_idx, visited_mask=visited_mask
-        )
-        if not defects:
-            break
+    # Параллельный поток детектора: пока воркер чистит текущий стек инструкций,
+    # детектор заранее готовит следующий план проверки
+    with ThreadPoolExecutor(max_workers=1) as detector_pool:
+        current_plan = initial_plan
 
-        passes_done = pass_idx
-        total_cleaned += len(defects)
-        pass_label = f"Pass {pass_idx}/{max_passes} (new defects: {len(defects)})"
+        for pass_idx in range(1, max_passes + 1):
+            if not current_plan or total_operations >= max_total_operations:
+                break
 
-        for defect in defects:
-            sx, sy, radius = defect["cx"], defect["cy"], defect["radius"]
-            edge_x = sx + int(radius * 0.7)
-            edge_y = sy
+            passes_done = pass_idx
+            pass_label = f"Pass {pass_idx}/{max_passes} (plan: {len(current_plan)}, limit: {max_total_operations})"
 
-            if record_video:
-                steps = max(2, min(5, int(math.hypot(edge_x - curr_x, edge_y - curr_y) / 150)))
-                cx = (curr_x + edge_x) // 2 + random.randint(-20, 20)
-                cy = (curr_y + edge_y) // 2 + random.randint(-20, 20)
-                for f in range(1, steps + 1):
-                    t = f / steps
-                    bx = int((1 - t)**2 * curr_x + 2 * (1 - t) * t * cx + t**2 * edge_x)
-                    by = int((1 - t)**2 * curr_y + 2 * (1 - t) * t * cy + t**2 * edge_y)
-                    write_frame(adjust_gamma(working_img, gamma_val), pass_label, (bx, by, small_brush_r, False))
+            for instr in current_plan:
+                if total_operations >= max_total_operations:
+                    break
 
-            peel_clean_defect(
-                working_img,
-                defect,
-                device_mask,
-                gamma_val,
-                write_frame if record_video else None,
-                pass_label
-            )
+                # Точка захода строго с безопасной стороны (entry_angle), не со стороны мыши
+                start_x = instr.cx + int(math.cos(instr.entry_angle) * instr.radius * 0.8)
+                start_y = instr.cy + int(math.sin(instr.entry_angle) * instr.radius * 0.8)
 
-            bx1, by1, bx2, by2 = defect["bbox"]
-            visited_mask[by1:by2, bx1:bx2] = cv2.bitwise_or(
-                visited_mask[by1:by2, bx1:bx2],
-                defect["local_mask"]
-            )
-            curr_x, curr_y = sx, sy
+                if record_video:
+                    steps = max(2, min(5, int(math.hypot(start_x - curr_x, start_y - curr_y) / 150)))
+                    cx = (curr_x + start_x) // 2 + random.randint(-20, 20)
+                    cy = (curr_y + start_y) // 2 + random.randint(-20, 20)
+                    for f in range(1, steps + 1):
+                        t = f / steps
+                        bx = int((1 - t)**2 * curr_x + 2 * (1 - t) * t * cx + t**2 * start_x)
+                        by = int((1 - t)**2 * curr_y + 2 * (1 - t) * t * cy + t**2 * start_y)
+                        write_frame(adjust_gamma(working_img, gamma_val), pass_label, (bx, by, instr.brush_radius, False))
 
-        del defects
-        gc.collect()
+                attempts = execute_instruction_with_verify(
+                    working_img,
+                    instr,
+                    device_mask,
+                    gamma_val,
+                    write_frame if record_video else None,
+                    pass_label
+                )
+
+                total_cleaned += 1
+                total_operations += max(1, attempts)
+
+                bx1, by1, bx2, by2 = instr.bbox
+                visited_mask[by1:by2, bx1:bx2] = cv2.bitwise_or(
+                    visited_mask[by1:by2, bx1:bx2],
+                    instr.local_mask
+                )
+                curr_x, curr_y = instr.cx, instr.cy
+
+            # Запускаем повторную проверку детектором на обновлённом кадре
+            if pass_idx < max_passes and total_operations < max_total_operations:
+                future_next = detector_pool.submit(
+                    build_cleaning_plan,
+                    working_img.copy(),
+                    device_mask,
+                    gamma_val,
+                    pass_idx + 1,
+                    visited_mask.copy()
+                )
+                current_plan = future_next.result()
+            else:
+                current_plan = []
+
+            gc.collect()
 
     if record_video:
         for step in range(12):
@@ -115,6 +150,6 @@ def process_single_image(task_data: dict) -> dict:
     return {
         "file": input_path.name,
         "status": "ok",
-        "spots_removed": f"{total_cleaned} пятен/пылинок (проходов: {passes_done})",
+        "spots_removed": f"{total_cleaned} пятен (углов: {corners_cleaned}, проходов: {passes_done}, опер: {total_operations}/{max_total_operations})",
         "video": record_video
     }

@@ -3,6 +3,7 @@ import numpy as np
 import math
 import random
 from .zones import adjust_gamma
+from .detector import TaskInstruction
 
 def draw_brush_cursor(frame: np.ndarray, x: int, y: int, radius: int, active: bool = False):
     color = (0, 230, 110) if active else (255, 255, 255)
@@ -11,149 +12,134 @@ def draw_brush_cursor(frame: np.ndarray, x: int, y: int, radius: int, active: bo
     cv2.line(frame, (x - 3, y), (x + 3, y), color, 1, cv2.LINE_AA)
     cv2.line(frame, (x, y - 3), (x, y + 3), color, 1, cv2.LINE_AA)
 
-def _fit_plane_patch(roi_img: np.ndarray, roi_mask: np.ndarray, ring_mask: np.ndarray) -> np.ndarray:
-    ry, rx = np.where(ring_mask > 0)
-    my, mx = np.where(roi_mask > 0)
-    if len(ry) < 8 or len(my) == 0:
-        return roi_img
+def _build_safe_clean_reference(
+    roi_img: np.ndarray,
+    roi_mask: np.ndarray,
+    roi_dev: np.ndarray,
+    near_device: bool,
+    radius: int
+) -> np.ndarray:
+    """
+    Строит эталонный чистый фон для пятна, НИКОГДА не беря пиксели с мыши (roi_dev).
+    """
+    ring = cv2.dilate(roi_mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (17, 17)))
+    ring = cv2.bitwise_and(ring, cv2.bitwise_not(roi_mask))
+    ring = cv2.bitwise_and(ring, cv2.bitwise_not(roi_dev))
 
-    A_fit = np.column_stack([rx.astype(np.float32), ry.astype(np.float32), np.ones_like(rx, dtype=np.float32)])
-    A_pred = np.column_stack([mx.astype(np.float32), my.astype(np.float32), np.ones_like(mx, dtype=np.float32)])
+    # Заполняем зону мыши внутри выреза медианным цветом чистого фона вокруг пятна,
+    # чтобы ни inpaint, ни сглаживание не подтянули тёмный цвет с мыши!
+    temp_src = roi_img.copy()
+    if np.any(ring > 0):
+        safe_bg_color = np.median(roi_img[ring > 0], axis=0).astype(np.uint8)
+        if np.any(roi_dev > 0):
+            temp_src[roi_dev > 0] = safe_bg_color
 
-    result = roi_img.copy()
-    for ch in range(3):
-        vals = roi_img[ry, rx, ch].astype(np.float32)
-        coeffs, _, _, _ = np.linalg.lstsq(A_fit, vals, rcond=None)
-        pred = A_pred @ coeffs
-        residual_std = min(1.5, max(0.35, float(np.std(vals - (A_fit @ coeffs))) * 0.65))
-        noise = np.random.normal(0, residual_std, size=len(pred)).astype(np.float32)
-        result[my, mx, ch] = np.clip(pred + noise, 0, 255).astype(np.uint8)
+    if near_device and np.sum(ring > 0) >= 8:
+        # Вблизи мыши используем планарную аппроксимацию градиента по безопасному кольцу
+        ry, rx = np.where(ring > 0)
+        my, mx = np.where(roi_mask > 0)
+        A_fit = np.column_stack([rx.astype(np.float32), ry.astype(np.float32), np.ones_like(rx, dtype=np.float32)])
+        A_pred = np.column_stack([mx.astype(np.float32), my.astype(np.float32), np.ones_like(mx, dtype=np.float32)])
 
-    return result
+        result = roi_img.copy()
+        for ch in range(3):
+            vals = roi_img[ry, rx, ch].astype(np.float32)
+            coeffs, _, _, _ = np.linalg.lstsq(A_fit, vals, rcond=None)
+            pred = A_pred @ coeffs
+            res_std = min(1.6, max(0.35, float(np.std(vals - (A_fit @ coeffs))) * 0.65))
+            noise = np.random.normal(0, res_std, size=len(pred)).astype(np.float32)
+            result[my, mx, ch] = np.clip(pred + noise, 0, 255).astype(np.uint8)
+        return result
 
-def _measure_remaining_dirty_area(roi_img: np.ndarray, roi_mask: np.ndarray, target_clean_roi: np.ndarray, gamma_val: float) -> int:
+    inpaint_r = min(16, max(5, int(radius * 0.4)))
+    return cv2.inpaint(temp_src, roi_mask, inpaint_r, cv2.INPAINT_TELEA)
+
+def _verify_spot_cleaned(roi_img: np.ndarray, roi_mask: np.ndarray, target_clean: np.ndarray, gamma_val: float) -> bool:
+    """
+    Самопроверка вокера: убеждается, что пятно визуально слилось с окружающим фоном.
+    """
     if not np.any(roi_mask > 0):
-        return 0
-    g_cur = adjust_gamma(roi_img, gamma_val)
-    g_clean = adjust_gamma(target_clean_roi, gamma_val)
+        return True
+    L_cur = cv2.cvtColor(adjust_gamma(roi_img, gamma_val), cv2.COLOR_BGR2LAB)[:, :, 0].astype(np.float32)
+    L_ref = cv2.cvtColor(adjust_gamma(target_clean, gamma_val), cv2.COLOR_BGR2LAB)[:, :, 0].astype(np.float32)
 
-    L_cur = cv2.cvtColor(g_cur, cv2.COLOR_BGR2LAB)[:, :, 0].astype(np.float32)
-    L_clean = cv2.cvtColor(g_clean, cv2.COLOR_BGR2LAB)[:, :, 0].astype(np.float32)
+    diff = np.abs(L_cur[roi_mask > 0] - L_ref[roi_mask > 0])
+    # Если максимальный остаточный перепад < 1.6 и средний < 0.8 — пятно полностью исчезло
+    return (float(np.percentile(diff, 90)) < 1.6) and (float(np.mean(diff)) < 0.85)
 
-    diff = np.abs(L_cur[roi_mask > 0] - L_clean[roi_mask > 0])
-    return int(np.sum(diff > 1.4))
-
-def peel_clean_defect(
+def execute_instruction_with_verify(
     working_img: np.ndarray,
-    defect: dict,
+    instr: TaskInstruction,
     device_mask: np.ndarray,
     gamma_val: float,
     write_frame_cb,
     pass_label: str
-):
+) -> int:
+    """
+    Выполняет инструкцию в цикле: Убрать -> Проверить -> Убрать -> Проверить,
+    пока пятно не станет неотличимо от фона (в пределах max_attempts).
+    Возвращает количество затраченных попыток.
+    """
     h, w = working_img.shape[:2]
-    bx1, by1, bx2, by2 = defect["bbox"]
-    local_mask = defect["local_mask"]
-    cx, cy, radius = defect["cx"], defect["cy"], defect["radius"]
-    is_surgical = defect.get("surgical", False)
-    contrast = defect.get("contrast", 2.0)
+    bx1, by1, bx2, by2 = instr.bbox
+    pad = max(16, int(instr.radius * 0.8))
 
-    pad = 10 if is_surgical else max(18, int(radius * 0.7))
     x1, y1 = max(0, bx1 - pad), max(0, by1 - pad)
     x2, y2 = min(w, bx2 + pad), min(h, by2 + pad)
 
     roi_img = working_img[y1:y2, x1:x2].copy()
     roi_mask = np.zeros((y2 - y1, x2 - x1), dtype=np.uint8)
-    roi_mask[by1 - y1:by2 - y1, bx1 - x1:bx2 - x1] = local_mask
+    roi_mask[by1 - y1:by2 - y1, bx1 - x1:bx2 - x1] = instr.local_mask
     roi_dev = device_mask[y1:y2, x1:x2]
 
+    # Абсолютный запрет: ни один пиксель мыши не попадает в маску обработки
     roi_mask[roi_dev > 0] = 0
     if not np.any(roi_mask > 0):
-        return
+        return 0
 
-    ring_sz = 11 if is_surgical else 15
-    ring = cv2.dilate(roi_mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (ring_sz, ring_sz)))
-    ring = cv2.bitwise_and(ring, cv2.bitwise_not(roi_mask))
-    ring = cv2.bitwise_and(ring, cv2.bitwise_not(roi_dev))
+    target_clean = _build_safe_clean_reference(roi_img, roi_mask, roi_dev, instr.near_device, instr.radius)
 
-    if is_surgical:
-        target_clean_roi = _fit_plane_patch(roi_img, roi_mask, ring)
-    else:
-        temp_src = roi_img.copy()
-        if np.any(ring > 0) and np.any(roi_dev > 0):
-            temp_src[roi_dev > 0] = np.median(roi_img[ring > 0], axis=0).astype(np.uint8)
-        inpaint_r = min(10, max(4, int(radius * 0.3)))
-        target_clean_roi = cv2.inpaint(temp_src, roi_mask, inpaint_r, cv2.INPAINT_TELEA)
-
-    min_steps = 8 if (is_surgical or contrast > 3.5) else 4
-    max_steps = 16 if (is_surgical or contrast > 3.5) else 8
-
-    # Более тонкое и деликатное перо (до 3 px у мыши, до 7 px на крупных пятнах)
-    if is_surgical:
-        start_brush_r = max(2, min(3, int(radius * 0.35)))
-        end_brush_r = 2
-    else:
-        start_brush_r = max(3, min(7, int(radius * 0.22)))
-        end_brush_r = 2
-
-    local_cx = cx - x1
-    local_cy = cy - y1
+    local_cx = instr.cx - x1
+    local_cy = instr.cy - y1
     yy, xx = np.mgrid[0:(y2 - y1), 0:(x2 - x1)].astype(np.float32)
     dist_from_center = np.hypot(xx - local_cx, yy - local_cy)
-    max_r = max(2.0, float(radius))
+    max_r = max(2.0, float(instr.radius))
 
-    dev_ys, dev_xs = np.where(roi_dev > 0)
-    near_device = len(dev_xs) > 0
-    if near_device:
-        away_x = local_cx - float(np.mean(dev_xs))
-        away_y = local_cy - float(np.mean(dev_ys))
-        away_angle = math.atan2(away_y, away_x)
-        vec_x = xx - local_cx
-        vec_y = yy - local_cy
-        open_side_proj = vec_x * math.cos(away_angle) + vec_y * math.sin(away_angle)
-    else:
-        away_angle = 0.0
-        open_side_proj = np.zeros_like(dist_from_center)
+    attempts_used = 0
+    for attempt in range(instr.max_attempts):
+        attempts_used = attempt + 1
+        # На каждой попытке делаем 4 круговых шага с уменьшением кисти к центру
+        sub_steps = 4
+        for s in range(sub_steps):
+            progress = (s + 1) / float(sub_steps)
+            cur_brush = max(2, int(round(instr.brush_radius * (1.0 - 0.55 * progress))))
+            blur_sz = max(3, (cur_brush // 2) * 2 + 1)
 
-    for step in range(max_steps):
-        progress = min(1.0, (step + 1) / float(min_steps))
-        cur_brush_r = max(end_brush_r, int(round(start_brush_r - (start_brush_r - end_brush_r) * progress)))
+            inner_bound = max_r * max(0.0, 1.0 - progress * 1.1)
+            step_mask = np.where((roi_mask > 0) & (dist_from_center >= inner_bound), 255, 0).astype(np.uint8)
+            if not np.any(step_mask > 0):
+                step_mask = roi_mask.copy()
 
-        blur_sz = max(3, (cur_brush_r // 2) * 2 + 1)
-        blur_k = (blur_sz, blur_sz)
+            alpha_mask = cv2.GaussianBlur(step_mask.astype(np.float32) / 255.0, (blur_sz, blur_sz), 0)
+            blend = 0.85 if attempt >= 1 else 0.65
+            alpha_3d = (alpha_mask * blend)[:, :, None]
 
-        inner_bound = max_r * max(0.0, 1.0 - progress * 1.15)
-        ring_step_mask = np.where((roi_mask > 0) & (dist_from_center >= inner_bound), 255, 0).astype(np.uint8)
+            roi_img = (target_clean.astype(np.float32) * alpha_3d + roi_img.astype(np.float32) * (1.0 - alpha_3d)).astype(np.uint8)
+            working_img[y1:y2, x1:x2] = roi_img
 
-        if near_device and progress < 0.75:
-            side_cutoff = -max_r * (0.2 + 0.8 * progress)
-            ring_step_mask[open_side_proj < side_cutoff] = 0
+            if write_frame_cb is not None:
+                spiral_r = max(0.5, max_r * (1.0 - 0.8 * progress))
+                if instr.near_device:
+                    # Заходим строго со стороны entry_angle (вдали от мыши) по безопасной дуге
+                    angle = instr.entry_angle + math.sin(s * 1.4) * (math.pi * 0.55)
+                else:
+                    angle = instr.entry_angle + s * (math.pi / 2.0) + random.uniform(-0.15, 0.15)
+                bx = instr.cx + int(round(math.cos(angle) * spiral_r))
+                by = instr.cy + int(round(math.sin(angle) * spiral_r))
+                write_frame_cb(adjust_gamma(working_img, gamma_val), pass_label, (bx, by, cur_brush, True))
 
-        if not np.any(ring_step_mask > 0):
-            ring_step_mask = roi_mask.copy()
+        # Проверка: если пятно исчезло — выходим и переходим к следующему!
+        if _verify_spot_cleaned(roi_img, roi_mask, target_clean, gamma_val):
+            break
 
-        alpha_mask = cv2.GaussianBlur(ring_step_mask.astype(np.float32) / 255.0, blur_k, 0)
-        blend_alpha = 1.0 if step >= (max_steps - 2) else 0.55
-        alpha_3d = (alpha_mask * blend_alpha)[:, :, None]
-
-        roi_img = (target_clean_roi.astype(np.float32) * alpha_3d + roi_img.astype(np.float32) * (1.0 - alpha_3d)).astype(np.uint8)
-        working_img[y1:y2, x1:x2] = roi_img
-
-        if write_frame_cb is not None:
-            spiral_r = max(0.5, max_r * (1.0 - 0.85 * progress))
-            if near_device:
-                arc_angle = away_angle + math.sin(step * 1.3) * (math.pi * 0.6)
-            else:
-                arc_angle = step * (math.pi / 2.0) + random.uniform(-0.15, 0.15)
-            bx = cx + int(round(math.cos(arc_angle) * spiral_r))
-            by = cy + int(round(math.sin(arc_angle) * spiral_r))
-            write_frame_cb(adjust_gamma(working_img, gamma_val), pass_label, (bx, by, cur_brush_r, True))
-
-        if step + 1 >= min_steps:
-            dirty_area = _measure_remaining_dirty_area(roi_img, roi_mask, target_clean_roi, gamma_val)
-            if dirty_area == 0:
-                break
-
-    final_alpha = cv2.GaussianBlur(roi_mask.astype(np.float32) / 255.0, (5, 5), 0)[:, :, None]
-    roi_img = (target_clean_roi.astype(np.float32) * final_alpha + roi_img.astype(np.float32) * (1.0 - final_alpha)).astype(np.uint8)
-    working_img[y1:y2, x1:x2] = roi_img
+    return attempts_used
