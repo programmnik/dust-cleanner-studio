@@ -11,6 +11,8 @@ class TaskInstruction:
     radius: int
     brush_radius: int
     entry_angle: float
+    axis_angle: float
+    is_elongated: bool
     bbox: tuple[int, int, int, int]
     local_mask: np.ndarray
     area: float
@@ -25,22 +27,17 @@ def build_cleaning_plan(
     pass_idx: int = 1,
     visited_mask: np.ndarray | None = None
 ) -> list[TaskInstruction]:
-    """
-    Анализирует изображение от крупных пятен к мелким (включая крупные пятна возле мышки)
-    и генерирует для каждого пятна точную инструкцию по безопасной чистке.
-    """
     h, w = img.shape[:2]
     L = get_adaptive_L(img, device_mask, gamma)
 
     not_device = np.where(device_mask == 0, 255, 0).astype(np.uint8)
     dist_map = cv2.distanceTransform(not_device, cv2.DIST_L2, 5)
 
-    # 1. Детектор мелкой и средней пыли/волосков
     L_u8 = L.astype(np.uint8)
-    L_med = cv2.medianBlur(L_u8, 15).astype(np.float32)
+    L_med = cv2.medianBlur(L_u8, 17).astype(np.float32)
     med_diff = np.abs(L - L_med)
 
-    k_micro = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
+    k_micro = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (11, 11))
     morph_detail = cv2.add(
         cv2.morphologyEx(L_u8, cv2.MORPH_BLACKHAT, k_micro),
         cv2.morphologyEx(L_u8, cv2.MORPH_TOPHAT, k_micro)
@@ -48,22 +45,21 @@ def build_cleaning_plan(
 
     fine_map = np.maximum(med_diff, morph_detail * 0.9)
 
-    # 2. Многомасштабный детектор крупных пятен (работает по ВСЕМУ фону, включая зону возле мыши!)
+    # Многомасштабный поиск пятен любого размера (вплоть до пятен больше самой мыши)
     g_base = cv2.GaussianBlur(L, (19, 19), 0)
-    g_mid = cv2.GaussianBlur(L, (65, 65), 0)
-    g_wide = cv2.GaussianBlur(L, (141, 141), 0)
+    g_mid = cv2.GaussianBlur(L, (75, 75), 0)
+    g_wide = cv2.GaussianBlur(L, (181, 181), 0)
     blob_map = np.maximum(np.abs(g_base - g_mid), np.abs(g_base - g_wide))
 
     open_vals = fine_map[dist_map > 80]
     area_noise = max(0.55, float(np.median(open_vals) * 1.4826)) if len(open_vals) > 0 else 0.7
 
     mult = 1.0 if pass_idx == 1 else 0.85
-    dust_thresh = max(1.4, area_noise * 2.2) * mult
+    dust_thresh = max(1.45, area_noise * 2.2) * mult
     blob_thresh = max(1.15, area_noise * 1.65) * mult
 
-    # Разрешаем искать пятна и пыль начиная с 1 px от маски мыши (без искусственного запрета по размеру у мыши!)
     dust_bin = np.where((dist_map >= 1.0) & (fine_map > dust_thresh), 255, 0).astype(np.uint8)
-    blob_bin = np.where((dist_map >= 8.0) & (blob_map > blob_thresh), 255, 0).astype(np.uint8)
+    blob_bin = np.where((dist_map >= 6.0) & (blob_map > blob_thresh), 255, 0).astype(np.uint8)
 
     combined = cv2.bitwise_or(dust_bin, blob_bin)
     combined[dist_map < 1.0] = 0
@@ -80,8 +76,8 @@ def build_cleaning_plan(
 
     for cnt in contours:
         area = cv2.contourArea(cnt)
-        arc_len = cv2.arcLength(cnt, closed=True)
-        if (area < 1.2 and arc_len < 6.0) or area > 45000:
+        # Предварительно учитываем и отбираем объекты начиная примерно от 9 пикселей (без верхнего лимита на открытом фоне)
+        if area < 8.5:
             continue
 
         x, y, bw, bh = cv2.boundingRect(cnt)
@@ -91,7 +87,21 @@ def build_cleaning_plan(
         (cx, cy), radius = cv2.minEnclosingCircle(cnt)
         ix, iy = int(cx), int(cy)
         d_here = float(dist_map[iy, ix])
-        near_dev = d_here < 135.0
+        near_dev = d_here < 130.0
+
+        # Определяем форму объекта: точка или вытянутая «сосиска»
+        rect = cv2.minAreaRect(cnt)
+        rw, rh = rect[1]
+        short_side = max(1.0, min(rw, rh))
+        long_side = max(rw, rh)
+        aspect_ratio = long_side / short_side
+        is_elongated = aspect_ratio >= 2.2
+
+        # Вычисляем угол главной оси вытянутого пятна («сосиски»)
+        angle_deg = rect[2]
+        if rw < rh:
+            angle_deg += 90.0
+        axis_angle = math.radians(angle_deg)
 
         pad = 14
         bx1, by1 = max(0, x - pad), max(0, y - pad)
@@ -119,19 +129,16 @@ def build_cleaning_plan(
         if obj_peak_diff < (local_bg_noise * 2.0):
             continue
 
-        # Для средних и крупных пятен проверяем замкнутость со всех сторон,
-        # чтобы отличать реальное большое пятно у мыши от плавного градиента тени!
-        if area >= 45 and not is_enclosed_blob(local_L, core_mask, ring_mask):
+        # Отличаем крупное пятно от плавного градиента тени
+        if area >= 55 and not is_enclosed_blob(local_L, core_mask, ring_mask):
             continue
 
-        # Расширяем маску пятна, но жёстко обрезаем по маске мыши (мышь не задевается ни на 1 пиксель!)
         dil_sz = 5 if near_dev else 7
         local_mask = cv2.dilate(core_mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (dil_sz, dil_sz)))
         local_mask[local_dev > 0] = 0
         if not np.any(local_mask > 0):
             continue
 
-        # Вычисляем безопасный угол захода кисти (строго со стороны, противоположной от мыши)
         dev_ys, dev_xs = np.where(local_dev > 0)
         if len(dev_xs) > 0:
             local_cx, local_cy = ix - bx1, iy - by1
@@ -139,14 +146,15 @@ def build_cleaning_plan(
             away_y = local_cy - float(np.mean(dev_ys))
             entry_angle = math.atan2(away_y, away_x)
         else:
-            entry_angle = 0.0
+            entry_angle = axis_angle + math.pi / 2.0 if is_elongated else 0.0
 
-        # Подбираем размер кисти под размер пятна (даже возле мыши даём крупную кисть для больших пятен)
-        spot_r = max(int(math.ceil(radius)) + 2, 3)
+        # Кисть не слишком большая, но достаточная для тени и крупных пятен
+        spot_r = max(int(math.ceil(radius)) + 2, 4)
+        half_thickness = max(3, int(short_side * 0.6))
         if near_dev:
-            brush_r = max(3, min(14, int(spot_r * 0.55)))
+            brush_r = max(3, min(11, half_thickness if is_elongated else int(spot_r * 0.45)))
         else:
-            brush_r = max(4, min(20, int(spot_r * 0.50)))
+            brush_r = max(4, min(14, half_thickness if is_elongated else int(spot_r * 0.40)))
 
         raw_items.append({
             "cx": ix,
@@ -154,16 +162,17 @@ def build_cleaning_plan(
             "radius": spot_r,
             "brush_radius": brush_r,
             "entry_angle": entry_angle,
+            "axis_angle": axis_angle,
+            "is_elongated": is_elongated,
             "bbox": (bx1, by1, bx2, by2),
             "local_mask": local_mask,
-            "area": max(area, arc_len * 0.5),
+            "area": area,
             "contrast": obj_peak_diff,
             "near_device": near_dev,
             "max_attempts": 4 if (near_dev or area >= 60 or obj_peak_diff > 3.5) else 3
         })
 
-    # Сортируем строго ОТ БОЛЬШОГО К МАЛЕНЬКОМУ с приоритетом крупных пятен возле мыши
-    ordered_dicts = order_nearest_from_largest(raw_items)[:450]
+    ordered_dicts = order_nearest_from_largest(raw_items)[:500]
 
     return [
         TaskInstruction(
@@ -172,6 +181,8 @@ def build_cleaning_plan(
             radius=d["radius"],
             brush_radius=d["brush_radius"],
             entry_angle=d["entry_angle"],
+            axis_angle=d["axis_angle"],
+            is_elongated=d["is_elongated"],
             bbox=d["bbox"],
             local_mask=d["local_mask"],
             area=d["area"],

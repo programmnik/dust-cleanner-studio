@@ -20,22 +20,29 @@ def _build_safe_clean_reference(
     radius: int
 ) -> np.ndarray:
     """
-    Строит эталонный чистый фон для пятна, НИКОГДА не беря пиксели с мыши (roi_dev).
+    Строит эталонный чистый фон, физически изолируя маску мыши (roi_dev),
+    чтобы с неё нельзя было взять цвет и избежать «расплывания» тёмного контура.
     """
-    ring = cv2.dilate(roi_mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (17, 17)))
-    ring = cv2.bitwise_and(ring, cv2.bitwise_not(roi_mask))
-    ring = cv2.bitwise_and(ring, cv2.bitwise_not(roi_dev))
+    # Расширяем запрет донорства ещё на 3 px от маски мыши, чтобы не цеплять антиалиасинг края
+    donor_ban = cv2.dilate(roi_dev, np.ones((7, 7), np.uint8))
 
-    # Заполняем зону мыши внутри выреза медианным цветом чистого фона вокруг пятна,
-    # чтобы ни inpaint, ни сглаживание не подтянули тёмный цвет с мыши!
+    ring = cv2.dilate(roi_mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (19, 19)))
+    ring = cv2.bitwise_and(ring, cv2.bitwise_not(roi_mask))
+    ring = cv2.bitwise_and(ring, cv2.bitwise_not(donor_ban))
+
+    # Если кольцо слишком близко к мыши, расширяем поиск безопасных доноров
+    if np.sum(ring > 0) < 12:
+        ring = cv2.dilate(roi_mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (35, 35)))
+        ring = cv2.bitwise_and(ring, cv2.bitwise_not(roi_mask))
+        ring = cv2.bitwise_and(ring, cv2.bitwise_not(donor_ban))
+
     temp_src = roi_img.copy()
     if np.any(ring > 0):
         safe_bg_color = np.median(roi_img[ring > 0], axis=0).astype(np.uint8)
-        if np.any(roi_dev > 0):
-            temp_src[roi_dev > 0] = safe_bg_color
+        if np.any(donor_ban > 0):
+            temp_src[donor_ban > 0] = safe_bg_color
 
     if near_device and np.sum(ring > 0) >= 8:
-        # Вблизи мыши используем планарную аппроксимацию градиента по безопасному кольцу
         ry, rx = np.where(ring > 0)
         my, mx = np.where(roi_mask > 0)
         A_fit = np.column_stack([rx.astype(np.float32), ry.astype(np.float32), np.ones_like(rx, dtype=np.float32)])
@@ -46,7 +53,7 @@ def _build_safe_clean_reference(
             vals = roi_img[ry, rx, ch].astype(np.float32)
             coeffs, _, _, _ = np.linalg.lstsq(A_fit, vals, rcond=None)
             pred = A_pred @ coeffs
-            res_std = min(1.6, max(0.35, float(np.std(vals - (A_fit @ coeffs))) * 0.65))
+            res_std = min(1.5, max(0.35, float(np.std(vals - (A_fit @ coeffs))) * 0.65))
             noise = np.random.normal(0, res_std, size=len(pred)).astype(np.float32)
             result[my, mx, ch] = np.clip(pred + noise, 0, 255).astype(np.uint8)
         return result
@@ -55,16 +62,12 @@ def _build_safe_clean_reference(
     return cv2.inpaint(temp_src, roi_mask, inpaint_r, cv2.INPAINT_TELEA)
 
 def _verify_spot_cleaned(roi_img: np.ndarray, roi_mask: np.ndarray, target_clean: np.ndarray, gamma_val: float) -> bool:
-    """
-    Самопроверка вокера: убеждается, что пятно визуально слилось с окружающим фоном.
-    """
     if not np.any(roi_mask > 0):
         return True
     L_cur = cv2.cvtColor(adjust_gamma(roi_img, gamma_val), cv2.COLOR_BGR2LAB)[:, :, 0].astype(np.float32)
     L_ref = cv2.cvtColor(adjust_gamma(target_clean, gamma_val), cv2.COLOR_BGR2LAB)[:, :, 0].astype(np.float32)
 
     diff = np.abs(L_cur[roi_mask > 0] - L_ref[roi_mask > 0])
-    # Если максимальный остаточный перепад < 1.6 и средний < 0.8 — пятно полностью исчезло
     return (float(np.percentile(diff, 90)) < 1.6) and (float(np.mean(diff)) < 0.85)
 
 def execute_instruction_with_verify(
@@ -75,14 +78,9 @@ def execute_instruction_with_verify(
     write_frame_cb,
     pass_label: str
 ) -> int:
-    """
-    Выполняет инструкцию в цикле: Убрать -> Проверить -> Убрать -> Проверить,
-    пока пятно не станет неотличимо от фона (в пределах max_attempts).
-    Возвращает количество затраченных попыток.
-    """
     h, w = working_img.shape[:2]
     bx1, by1, bx2, by2 = instr.bbox
-    pad = max(16, int(instr.radius * 0.8))
+    pad = max(18, int(instr.radius * 0.8))
 
     x1, y1 = max(0, bx1 - pad), max(0, by1 - pad)
     x2, y2 = min(w, bx2 + pad), min(h, by2 + pad)
@@ -92,7 +90,7 @@ def execute_instruction_with_verify(
     roi_mask[by1 - y1:by2 - y1, bx1 - x1:bx2 - x1] = instr.local_mask
     roi_dev = device_mask[y1:y2, x1:x2]
 
-    # Абсолютный запрет: ни один пиксель мыши не попадает в маску обработки
+    # Физическая защита маски: воркер не может изменить ни 1 пиксель внутри device_mask
     roi_mask[roi_dev > 0] = 0
     if not np.any(roi_mask > 0):
         return 0
@@ -102,21 +100,29 @@ def execute_instruction_with_verify(
     local_cx = instr.cx - x1
     local_cy = instr.cy - y1
     yy, xx = np.mgrid[0:(y2 - y1), 0:(x2 - x1)].astype(np.float32)
-    dist_from_center = np.hypot(xx - local_cx, yy - local_cy)
-    max_r = max(2.0, float(instr.radius))
+    vx, vy = xx - local_cx, yy - local_cy
+
+    if instr.is_elongated:
+        # Для «сосиски» считаем расстояние перпендикулярно главной оси (сжатие с боков к хребту)
+        perp_angle = instr.axis_angle + math.pi / 2.0
+        dist_metric = np.abs(vx * math.cos(perp_angle) + vy * math.sin(perp_angle))
+        max_span = max(2.0, float(np.max(dist_metric[roi_mask > 0])))
+    else:
+        # Для точки считаем радиальное расстояние от центра (сжатие по кругу)
+        dist_metric = np.hypot(vx, vy)
+        max_span = max(2.0, float(instr.radius))
 
     attempts_used = 0
     for attempt in range(instr.max_attempts):
         attempts_used = attempt + 1
-        # На каждой попытке делаем 4 круговых шага с уменьшением кисти к центру
         sub_steps = 4
         for s in range(sub_steps):
             progress = (s + 1) / float(sub_steps)
-            cur_brush = max(2, int(round(instr.brush_radius * (1.0 - 0.55 * progress))))
+            cur_brush = max(2, int(round(instr.brush_radius * (1.0 - 0.5 * progress))))
             blur_sz = max(3, (cur_brush // 2) * 2 + 1)
 
-            inner_bound = max_r * max(0.0, 1.0 - progress * 1.1)
-            step_mask = np.where((roi_mask > 0) & (dist_from_center >= inner_bound), 255, 0).astype(np.uint8)
+            inner_bound = max_span * max(0.0, 1.0 - progress * 1.1)
+            step_mask = np.where((roi_mask > 0) & (dist_metric >= inner_bound), 255, 0).astype(np.uint8)
             if not np.any(step_mask > 0):
                 step_mask = roi_mask.copy()
 
@@ -128,17 +134,24 @@ def execute_instruction_with_verify(
             working_img[y1:y2, x1:x2] = roi_img
 
             if write_frame_cb is not None:
-                spiral_r = max(0.5, max_r * (1.0 - 0.8 * progress))
-                if instr.near_device:
-                    # Заходим строго со стороны entry_angle (вдали от мыши) по безопасной дуге
-                    angle = instr.entry_angle + math.sin(s * 1.4) * (math.pi * 0.55)
+                if instr.is_elongated:
+                    # Движение кисти вдоль вытянутого пятна с заходами с боков
+                    along_shift = math.cos(s * 1.5) * (instr.radius * 0.65)
+                    side_shift = (1.0 if s % 2 == 0 else -1.0) * max_span * (1.0 - 0.7 * progress)
+                    perp_a = instr.axis_angle + math.pi / 2.0
+                    bx = instr.cx + int(round(math.cos(instr.axis_angle) * along_shift + math.cos(perp_a) * side_shift))
+                    by = instr.cy + int(round(math.sin(instr.axis_angle) * along_shift + math.sin(perp_a) * side_shift))
                 else:
-                    angle = instr.entry_angle + s * (math.pi / 2.0) + random.uniform(-0.15, 0.15)
-                bx = instr.cx + int(round(math.cos(angle) * spiral_r))
-                by = instr.cy + int(round(math.sin(angle) * spiral_r))
+                    spiral_r = max(0.5, max_span * (1.0 - 0.8 * progress))
+                    if instr.near_device:
+                        angle = instr.entry_angle + math.sin(s * 1.4) * (math.pi * 0.55)
+                    else:
+                        angle = instr.entry_angle + s * (math.pi / 2.0) + random.uniform(-0.15, 0.15)
+                    bx = instr.cx + int(round(math.cos(angle) * spiral_r))
+                    by = instr.cy + int(round(math.sin(angle) * spiral_r))
+
                 write_frame_cb(adjust_gamma(working_img, gamma_val), pass_label, (bx, by, cur_brush, True))
 
-        # Проверка: если пятно исчезло — выходим и переходим к следующему!
         if _verify_spot_cleaned(roi_img, roi_mask, target_clean, gamma_val):
             break
 
