@@ -26,10 +26,10 @@ def process_single_image(task_data: dict) -> dict:
         return {"file": input_path.name, "status": "error", "msg": "Не удалось открыть файл"}
 
     h, w = img.shape[:2]
-    device_mask, shadow_mask, open_bg_mask = segment_three_zones(img, device_padding=device_padding)
+    mask_audit = {}; device_mask, shadow_mask, open_bg_mask = segment_three_zones(img, device_padding=device_padding, audit_info=mask_audit)
 
     if mask_preview_only:
-        dbg = {}
+        dbg = dict(mask_audit)
         plan = build_cleaning_plan(img, device_mask, gamma=gamma_val, pass_idx=1, debug_stats=dbg)
         preview_img = render_mask_preview(img, device_mask, plan)
 
