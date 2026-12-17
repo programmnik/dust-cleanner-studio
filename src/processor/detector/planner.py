@@ -45,18 +45,18 @@ def build_cleaning_plan(
 
     fine_map = np.maximum(med_diff, morph_detail * 0.9)
 
-    # Многомасштабный поиск пятен любого размера (вплоть до пятен больше самой мыши)
-    g_base = cv2.GaussianBlur(L, (19, 19), 0)
-    g_mid = cv2.GaussianBlur(L, (75, 75), 0)
-    g_wide = cv2.GaussianBlur(L, (181, 181), 0)
-    blob_map = np.maximum(np.abs(g_base - g_mid), np.abs(g_base - g_wide))
+    # Локальные и средние пятна (убрали 181x181, чтобы не рисовать гигантские круги на виньетировании фона)
+    g_base = cv2.GaussianBlur(L, (17, 17), 0)
+    g_mid = cv2.GaussianBlur(L, (65, 65), 0)
+    g_large = cv2.GaussianBlur(L, (115, 115), 0)
+    blob_map = np.maximum(np.abs(g_base - g_mid), np.abs(g_base - g_large))
 
     open_vals = fine_map[dist_map > 80]
-    area_noise = max(0.55, float(np.median(open_vals) * 1.4826)) if len(open_vals) > 0 else 0.7
+    area_noise = max(0.50, float(np.median(open_vals) * 1.4826)) if len(open_vals) > 0 else 0.65
 
     mult = 1.0 if pass_idx == 1 else 0.85
-    dust_thresh = max(1.45, area_noise * 2.2) * mult
-    blob_thresh = max(1.15, area_noise * 1.65) * mult
+    dust_thresh = max(1.3, area_noise * 2.05) * mult
+    blob_thresh = max(1.25, area_noise * 1.75) * mult
 
     dust_bin = np.where((dist_map >= 1.0) & (fine_map > dust_thresh), 255, 0).astype(np.uint8)
     blob_bin = np.where((dist_map >= 6.0) & (blob_map > blob_thresh), 255, 0).astype(np.uint8)
@@ -76,8 +76,9 @@ def build_cleaning_plan(
 
     for cnt in contours:
         area = cv2.contourArea(cnt)
-        # Предварительно учитываем и отбираем объекты начиная примерно от 9 пикселей (без верхнего лимита на открытом фоне)
-        if area < 8.5:
+        # Ловим мелкие пылинки от 3.5 px (как на 701% скриншоте) и ограничиваем верхний предел 25000 px,
+        # чтобы не обводить весь градиент фотобокса
+        if area < 3.5 or area > 25000:
             continue
 
         x, y, bw, bh = cv2.boundingRect(cnt)
@@ -89,15 +90,12 @@ def build_cleaning_plan(
         d_here = float(dist_map[iy, ix])
         near_dev = d_here < 130.0
 
-        # Определяем форму объекта: точка или вытянутая «сосиска»
         rect = cv2.minAreaRect(cnt)
         rw, rh = rect[1]
         short_side = max(1.0, min(rw, rh))
         long_side = max(rw, rh)
-        aspect_ratio = long_side / short_side
-        is_elongated = aspect_ratio >= 2.2
+        is_elongated = (long_side / short_side) >= 2.2
 
-        # Вычисляем угол главной оси вытянутого пятна («сосиски»)
         angle_deg = rect[2]
         if rw < rh:
             angle_deg += 90.0
@@ -126,10 +124,9 @@ def build_cleaning_plan(
         local_bg_noise = max(0.45, float(np.median(np.abs(ring_vals - local_bg_med)) * 1.4826))
         obj_peak_diff = float(np.max(np.abs(local_L[core_mask > 0] - local_bg_med)))
 
-        if obj_peak_diff < (local_bg_noise * 2.0):
+        if obj_peak_diff < (local_bg_noise * 1.9):
             continue
 
-        # Отличаем крупное пятно от плавного градиента тени
         if area >= 55 and not is_enclosed_blob(local_L, core_mask, ring_mask):
             continue
 
@@ -148,7 +145,6 @@ def build_cleaning_plan(
         else:
             entry_angle = axis_angle + math.pi / 2.0 if is_elongated else 0.0
 
-        # Кисть не слишком большая, но достаточная для тени и крупных пятен
         spot_r = max(int(math.ceil(radius)) + 2, 4)
         half_thickness = max(3, int(short_side * 0.6))
         if near_dev:
