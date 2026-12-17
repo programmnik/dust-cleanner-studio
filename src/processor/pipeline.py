@@ -28,18 +28,39 @@ def process_single_image(task_data: dict) -> dict:
     h, w = img.shape[:2]
     device_mask, shadow_mask, open_bg_mask = segment_three_zones(img, device_padding=device_padding)
 
-    # Диагностический режим: закрашиваем мышь 50% чёрным и обводим найденные детектором точки
     if mask_preview_only:
-        plan = build_cleaning_plan(img, device_mask, gamma=gamma_val, pass_idx=1)
+        dbg = {}
+        plan = build_cleaning_plan(img, device_mask, gamma=gamma_val, pass_idx=1, debug_stats=dbg)
         preview_img = render_mask_preview(img, device_mask, plan)
+
+        # Подсвечиваем жёлтым цветом сырую карту детектора (до фильтров), чтобы видеть всё, что он заметил
+        raw_comb = dbg.pop("raw_combined_mask", None)
+        if raw_comb is not None:
+            yellow_overlay = preview_img.copy()
+            yellow_overlay[raw_comb > 0] = (0, 255, 255)
+            preview_img = cv2.addWeighted(yellow_overlay, 0.45, preview_img, 0.55, 0)
+
         out_preview = output_dir / f"{input_path.stem}_mask_preview.jpg"
         cv2.imwrite(str(out_preview), preview_img, [cv2.IMWRITE_JPEG_QUALITY, 95])
+
+        # Записываем детальную телеметрию в текстовый файл
+        out_txt = output_dir / f"{input_path.stem}_debug.txt"
+        lines = [f"=== DEBUG REPORT: {input_path.name} ==="]
+        for k, v in dbg.items():
+            lines.append(f"{k}: {v}")
+        lines.append(f"final_plan_count: {len(plan)}")
+        if plan:
+            lines.append("top_10_largest_spots (cx, cy, area, contrast, near_device):")
+            for item in plan[:10]:
+                lines.append(f"  - ({item.cx}, {item.cy}) area={item.area:.1f} contrast={item.contrast:.2f} near={item.near_device}")
+        out_txt.write_text("\n".join(lines), encoding="utf-8")
+
         del img, preview_img, device_mask, shadow_mask, open_bg_mask
         gc.collect()
         return {
             "file": input_path.name,
             "status": "ok",
-            "spots_removed": f"Превью маски сохранено ({out_preview.name}), найдено точек: {len(plan)}",
+            "spots_removed": f"Лог: {out_txt.name} | Найдено: {len(plan)} (отсеяно по контрасту: {dbg.get('drop_low_ring_contrast', 0)})",
             "video": False
         }
 
