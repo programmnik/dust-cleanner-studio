@@ -37,7 +37,7 @@ def build_cleaning_plan(
     # чтобы тёмный корпус мыши не искажал расчёт фона в полосе 1..40 px возле неё!
     L_clean_bg = L.copy()
     if np.any(device_mask > 0):
-        border_ring = cv2.dilate(device_mask, np.ones((15, 15), np.uint8)) & (device_mask == 0)
+        border_ring = (cv2.dilate(device_mask, np.ones((15, 15), np.uint8)) > 0) & (device_mask == 0)
         if np.any(border_ring):
             L_clean_bg[device_mask > 0] = float(np.median(L[border_ring]))
 
