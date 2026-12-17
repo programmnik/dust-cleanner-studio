@@ -83,3 +83,29 @@ def segment_three_zones(img: np.ndarray, device_padding: int = 4) -> tuple[np.nd
     open_bg_mask = cv2.bitwise_and(cv2.bitwise_not(near_dev), cv2.bitwise_not(device_mask))
 
     return device_mask, shadow_mask, open_bg_mask
+
+def render_mask_preview(img: np.ndarray, device_mask: np.ndarray, defects: list = None) -> np.ndarray:
+    """
+    Закрашивает запретную зону мыши чёрным с 50% прозрачностью,
+    рисует зелёный контур границы и подсвечивает красным найденные детектором пятна.
+    """
+    preview = img.copy()
+    black_layer = np.zeros_like(preview)
+    
+    # 50% прозрачности чёрного на области, которую программа считает мышкой
+    blended = cv2.addWeighted(black_layer, 0.50, preview, 0.50, 0)
+    preview = np.where(device_mask[:, :, None] > 0, blended, preview)
+
+    # Тонкий зелёный контур точной границы маски мыши
+    contours, _ = cv2.findContours(device_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    cv2.drawContours(preview, contours, -1, (0, 255, 0), 2, cv2.LINE_AA)
+
+    # Красные кружочки на всех дефектах, которые увидел детектор
+    if defects:
+        for d in defects:
+            cx = d.cx if hasattr(d, "cx") else d["cx"]
+            cy = d.cy if hasattr(d, "cy") else d["cy"]
+            r = d.radius if hasattr(d, "radius") else d["radius"]
+            cv2.circle(preview, (cx, cy), max(4, r), (0, 0, 255), 2, cv2.LINE_AA)
+
+    return preview

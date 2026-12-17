@@ -8,7 +8,6 @@ from PySide6.QtCore import Signal
 
 SUPPORTED_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff"}
 
-
 class WorkTab(QWidget):
     start_requested = Signal()
     stop_requested = Signal()
@@ -21,7 +20,6 @@ class WorkTab(QWidget):
     def _init_ui(self):
         layout = QVBoxLayout(self)
 
-        # Кнопки выбора
         btn_row = QHBoxLayout()
         btn_files = QPushButton("Выбрать файлы (Ctrl + клик)...")
         btn_folder = QPushButton("Выбрать всю папку...")
@@ -40,7 +38,6 @@ class WorkTab(QWidget):
         layout.addWidget(QLabel("Очередь изображений:"))
         layout.addWidget(self.file_list)
 
-        # Папка сохранения
         out_row = QHBoxLayout()
         self.out_dir_edit = QLineEdit()
         self.out_dir_edit.setPlaceholderText("Папка сохранения (по умолчанию: ./output рядом с исходниками)")
@@ -51,9 +48,12 @@ class WorkTab(QWidget):
         out_row.addWidget(btn_out)
         layout.addLayout(out_row)
 
-        # Блок видеоотчетов
-        video_group = QGroupBox("Настройка видеоотчетов (человечная имитация кисти)")
+        video_group = QGroupBox("Режимы работы и видеоотчеты")
         video_layout = QVBoxLayout(video_group)
+
+        self.chk_mask_preview = QCheckBox("Диагностика: только показать маску мыши (50% чёрный) и метки детектора")
+        self.chk_mask_preview.setStyleSheet("color: #2e7d32; font-weight: bold;")
+        video_layout.addWidget(self.chk_mask_preview)
 
         self.chk_video_all = QCheckBox("Записывать видеоотчет для ВСЕХ выбранных изображений")
         self.chk_video_all.toggled.connect(lambda c: self.video_names_edit.setEnabled(not c))
@@ -61,12 +61,11 @@ class WorkTab(QWidget):
 
         video_layout.addWidget(QLabel("Или укажите имена файлов для видеоотчета (через запятую или с новой строки):"))
         self.video_names_edit = QTextEdit()
-        self.video_names_edit.setMaximumHeight(70)
+        self.video_names_edit.setMaximumHeight(65)
         self.video_names_edit.setPlaceholderText("Например: IMG_0042.jpg, mouse_top_05, photo_19")
         video_layout.addWidget(self.video_names_edit)
         layout.addWidget(video_group)
 
-        # Прогресс и лог
         self.progress_bar = QProgressBar()
         layout.addWidget(self.progress_bar)
 
@@ -75,7 +74,6 @@ class WorkTab(QWidget):
         self.log_output.setMaximumHeight(130)
         layout.addWidget(self.log_output)
 
-        # Кнопки управления
         action_row = QHBoxLayout()
         self.btn_start = QPushButton("▶ Запустить обработку")
         self.btn_start.setStyleSheet("font-weight: bold; padding: 8px;")

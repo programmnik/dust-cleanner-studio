@@ -65,7 +65,7 @@ class MainWindow(QMainWindow):
             tasks.append({
                 "input_path": str(fpath),
                 "output_dir": str(out_dir),
-                "record_video": need_video,
+                "record_video": need_video, "mask_preview_only": self.work_tab.chk_mask_preview.isChecked(),
                 "gamma": cfg["gamma"],
                 "padding": cfg["padding"],
             })

@@ -5,7 +5,7 @@ import math
 import random
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
-from .zones import adjust_gamma, segment_three_zones
+from .zones import adjust_gamma, segment_three_zones, render_mask_preview
 from .corners import smudge_corner_triangles
 from .detector import TaskInstruction, build_cleaning_plan
 from .healer import execute_instruction_with_verify, draw_brush_cursor
@@ -17,8 +17,9 @@ def process_single_image(task_data: dict) -> dict:
     input_path = Path(task_data["input_path"])
     output_dir = Path(task_data["output_dir"])
     record_video = task_data["record_video"]
+    mask_preview_only = task_data.get("mask_preview_only", False)
     gamma_val = float(task_data.get("gamma", 0.40))
-    device_padding = max(4, int(task_data.get("padding", 5)))
+    device_padding = max(2, int(task_data.get("padding", 4)))
 
     img = cv2.imread(str(input_path))
     if img is None:
@@ -26,8 +27,23 @@ def process_single_image(task_data: dict) -> dict:
 
     h, w = img.shape[:2]
     device_mask, shadow_mask, open_bg_mask = segment_three_zones(img, device_padding=device_padding)
-    visited_mask = np.zeros((h, w), dtype=np.uint8)
 
+    # Диагностический режим: закрашиваем мышь 50% чёрным и обводим найденные детектором точки
+    if mask_preview_only:
+        plan = build_cleaning_plan(img, device_mask, gamma=gamma_val, pass_idx=1)
+        preview_img = render_mask_preview(img, device_mask, plan)
+        out_preview = output_dir / f"{input_path.stem}_mask_preview.jpg"
+        cv2.imwrite(str(out_preview), preview_img, [cv2.IMWRITE_JPEG_QUALITY, 95])
+        del img, preview_img, device_mask, shadow_mask, open_bg_mask
+        gc.collect()
+        return {
+            "file": input_path.name,
+            "status": "ok",
+            "spots_removed": f"Превью маски сохранено ({out_preview.name}), найдено точек: {len(plan)}",
+            "video": False
+        }
+
+    visited_mask = np.zeros((h, w), dtype=np.uint8)
     working_img = img.copy()
     scale = min(1.0, 1280.0 / max(w, h))
     vw, vh = int(w * scale), int(h * scale)
@@ -51,7 +67,6 @@ def process_single_image(task_data: dict) -> dict:
             g = 1.0 - (1.0 - gamma_val) * (step / 11.0)
             write_frame(adjust_gamma(working_img, g), f"Gamma: {g:.2f}")
 
-    # ЭТАП 0: Проверка углов и размазывание треугольных фоновых перепадов (340-500 px, 50% opacity)
     corners_cleaned = smudge_corner_triangles(
         working_img,
         device_mask,
@@ -59,7 +74,6 @@ def process_single_image(task_data: dict) -> dict:
         write_frame if record_video else None
     )
 
-    # Предварительная оценка детектора для предохранителя от зацикливания (лимит = оценка * 3)
     initial_plan = build_cleaning_plan(working_img, device_mask, gamma=gamma_val, pass_idx=1)
     initial_estimate = max(10, len(initial_plan))
     max_total_operations = initial_estimate * 3
@@ -70,8 +84,6 @@ def process_single_image(task_data: dict) -> dict:
     passes_done = 0
     max_passes = 5
 
-    # Параллельный поток детектора: пока воркер чистит текущий стек инструкций,
-    # детектор заранее готовит следующий план проверки
     with ThreadPoolExecutor(max_workers=1) as detector_pool:
         current_plan = initial_plan
 
@@ -86,7 +98,6 @@ def process_single_image(task_data: dict) -> dict:
                 if total_operations >= max_total_operations:
                     break
 
-                # Точка захода строго с безопасной стороны (entry_angle), не со стороны мыши
                 start_x = instr.cx + int(math.cos(instr.entry_angle) * instr.radius * 0.8)
                 start_y = instr.cy + int(math.sin(instr.entry_angle) * instr.radius * 0.8)
 
@@ -119,7 +130,6 @@ def process_single_image(task_data: dict) -> dict:
                 )
                 curr_x, curr_y = instr.cx, instr.cy
 
-            # Запускаем повторную проверку детектором на обновлённом кадре
             if pass_idx < max_passes and total_operations < max_total_operations:
                 future_next = detector_pool.submit(
                     build_cleaning_plan,
