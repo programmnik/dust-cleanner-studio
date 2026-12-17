@@ -35,11 +35,10 @@ def _audit_and_heal_mask_boundary(
     std_AB: float
 ) -> tuple[np.ndarray, str]:
     """
-    Автоматический тест границы маски: проверяет полосу 1..6 px снаружи зелёного контура.
-    Если нейросеть срезала угол корпуса или светлый блик на грани, тест находит
-    выступающие пиксели устройства и расширяет маску, чтобы не залезть на корпус.
+    Находит бликующие светло-серые скосы и боковые стенки корпуса до 35 px наружу
+    от маски нейросети, дотягивает маску до реального нижнего ребра корпуса и заливает скос.
     """
-    lab = cv2.cvtColor(cv2.GaussianBlur(img, (3, 3), 0), cv2.COLOR_BGR2LAB).astype(np.float32)
+    lab = cv2.cvtColor(cv2.GaussianBlur(img, (5, 5), 0), cv2.COLOR_BGR2LAB).astype(np.float32)
     L, A, B = cv2.split(lab)
 
     gx = cv2.Sobel(L, cv2.CV_32F, 1, 0, ksize=3)
@@ -49,29 +48,32 @@ def _audit_and_heal_mask_boundary(
     color_z = np.hypot(A - bg_A, B - bg_B) / std_AB
     luma_z = np.abs(L - bg_L) / std_L
 
-    # Узкая контрольная лента 1..8 px сразу за пределами маски
-    probe_band = (cv2.dilate(device_mask, np.ones((17, 17), np.uint8)) > 0) & (device_mask == 0)
+    # Расширенная контрольная полоса до 35 px (ядро 71x71), чтобы достать до нижнего ребра скоса
+    outer_band = (cv2.dilate(device_mask, np.ones((71, 71), np.uint8)) > 0) & (device_mask == 0)
 
-    # Признак того, что граница залезла на корпус: в контрольной ленте есть резкий перепад края
-    # или цвет/глубокая темнота самого устройства
-    intrusion = probe_band & ((grad > 18.0) | (color_z > 5.0) | ((L < bg_L * 0.55) & (luma_z > 10.0)))
-    intrusion_u8 = np.where(intrusion, 255, 0).astype(np.uint8)
+    # Нижнее ребро скоса корпуса имеет чёткую границу (grad > 13.5) или заметно темнее фона (L < bg_L * 0.76)
+    bevel_features = outer_band & ((grad > 13.5) | (color_z > 4.5) | ((L < bg_L * 0.76) & (luma_z > 6.5)))
+    bevel_u8 = np.where(bevel_features, 255, 0).astype(np.uint8)
 
-    # Отсеиваем мелкую пыль, оставляя только связные участки края корпуса (>= 15 px)
-    num_l, lbls, stats, _ = cv2.connectedComponentsWithStats(intrusion_u8, connectivity=8)
+    # Склеиваем фрагменты ребра вдоль корпуса
+    bevel_u8 = cv2.morphologyEx(bevel_u8, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15)))
+
+    num_l, lbls, stats, _ = cv2.connectedComponentsWithStats(bevel_u8, connectivity=8)
     healed_pixels = 0
     if num_l > 1:
         areas = stats[1:, cv2.CC_STAT_AREA]
         valid = np.zeros(num_l, dtype=np.uint8)
-        valid[1:] = np.where(areas >= 15, 255, 0)
-        corrupted_edge = valid[lbls]
-        healed_pixels = int(np.sum(corrupted_edge > 0))
+        # Отсекаем мелкие соринки, берём только протяжённые участки стенки корпуса (>= 60 px)
+        valid[1:] = np.where(areas >= 60, 255, 0)
+        wall_mask = valid[lbls]
+        healed_pixels = int(np.sum(wall_mask > 0))
         if healed_pixels > 0:
-            # Расширяем защиту вокруг выявленных срезов корпуса
-            patch_expand = cv2.dilate(corrupted_edge, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (11, 11)))
-            device_mask = cv2.bitwise_or(device_mask, patch_expand)
+            # Соединяем найденное нижнее ребро с основным корпусом и закрываем всю плоскость скоса
+            merged = cv2.bitwise_or(device_mask, wall_mask)
+            merged = cv2.morphologyEx(merged, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (35, 35)))
+            device_mask = cv2.dilate(merged, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7)))
 
-    status = f"PASS (0 edge leaks)" if healed_pixels == 0 else f"HEALED (+{healed_pixels} px edge intrusion fixed)"
+    status = "PASS (0 edge leaks)" if healed_pixels == 0 else f"HEALED (+{healed_pixels} px bevel/wall fixed)"
     return device_mask, status
 
 def segment_three_zones(img: np.ndarray, device_padding: int = 5, audit_info: dict | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -82,15 +84,12 @@ def segment_three_zones(img: np.ndarray, device_padding: int = 5, audit_info: di
     sw, sh = int(w * scale), int(h * scale)
     small_bgr = cv2.resize(img, (sw, sh), interpolation=cv2.INTER_AREA)
 
-    # Подаём оригинальный контрастный кадр (без пересвета, который съедал светлые грани корпуса)
     small_rgb = cv2.cvtColor(small_bgr, cv2.COLOR_BGR2RGB)
     alpha_small = remove(small_rgb, session=get_rembg_session(), only_mask=True)
     if alpha_small.ndim == 3:
         alpha_small = alpha_small[:, :, 0]
 
     alpha_full = cv2.resize(alpha_small, (w, h), interpolation=cv2.INTER_LINEAR)
-
-    # Используем уверенный порог нейросети (115) без вырезания светлых граней пластика
     raw_dev = np.where(alpha_full >= 115, 255, 0).astype(np.uint8)
 
     num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(raw_dev, connectivity=8)
@@ -100,19 +99,15 @@ def segment_three_zones(img: np.ndarray, device_padding: int = 5, audit_info: di
         valid_labels[1:] = np.where(areas > 1200, 255, 0)
     clean_dev = valid_labels[labels]
 
-    # Заливаем только внутренние замкнутые дырки (плату и детали внутри корпуса),
-    # не срезая внешние углы и выступы корпуса!
     inv_dev = cv2.bitwise_not(clean_dev)
     ff_mask = np.zeros((h + 2, w + 2), dtype=np.uint8)
     cv2.floodFill(inv_dev, ff_mask, (0, 0), 128)
     interior_holes = np.where(inv_dev == 255, 255, 0).astype(np.uint8)
     clean_dev = cv2.bitwise_or(clean_dev, interior_holes)
 
-    # Базовый защитный буфер 5 px вокруг контура
     pad = max(4, min(int(device_padding), 8))
     device_mask = cv2.dilate(clean_dev, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (pad * 2 + 1, pad * 2 + 1)))
 
-    # Эталон фона для автоматического теста границы
     lab_border = cv2.cvtColor(img, cv2.COLOR_BGR2LAB).astype(np.float32)
     L_b, A_b, B_b = cv2.split(lab_border)
     b_sz = 12
@@ -128,7 +123,6 @@ def segment_three_zones(img: np.ndarray, device_padding: int = 5, audit_info: di
     std_L = max(1.2, float(np.median(np.abs(L_b[border] - bg_L)) * 1.4826))
     std_AB = max(0.9, float(np.median(np.hypot(A_b[border] - bg_A, B_b[border] - bg_B)) * 1.4826))
 
-    # Запускаем встроенный тест границы маски
     device_mask, audit_status = _audit_and_heal_mask_boundary(img, device_mask, bg_L, bg_A, bg_B, std_L, std_AB)
     if audit_info is not None:
         audit_info["mask_boundary_test"] = audit_status
