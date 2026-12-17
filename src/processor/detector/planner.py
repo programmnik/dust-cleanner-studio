@@ -63,7 +63,7 @@ def build_cleaning_plan(
     blob_thresh = max(2.8, area_noise * 2.05) * mult
 
     # Пыль и крошки ищем везде от 2 px от маски мыши
-    local_thresh = np.where(dist_map < 160.0, dust_thresh * 1.55, dust_thresh)
+    local_thresh = np.where(dist_map < 160.0, dust_thresh * 1.05, dust_thresh)
     dust_bin = np.where((dist_map >= 2.0) & (fine_map > local_thresh), 255, 0).astype(np.uint8)
     # Крупные мягкие пятна — строго дальше 160 px от мыши (вне зоны тени!)
     blob_bin = np.where((dist_map >= 160.0) & (blob_map > blob_thresh), 255, 0).astype(np.uint8)
