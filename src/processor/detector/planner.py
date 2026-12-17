@@ -33,9 +33,17 @@ def build_cleaning_plan(
     not_device = np.where(device_mask == 0, 255, 0).astype(np.uint8)
     dist_map = cv2.distanceTransform(not_device, cv2.DIST_L2, 5)
 
-    L_u8 = L.astype(np.uint8)
+    # Изолируем пиксели внутри маски мыши цветом ближайшего чистого фона перед сглаживанием,
+    # чтобы тёмный корпус мыши не искажал расчёт фона в полосе 1..40 px возле неё!
+    L_clean_bg = L.copy()
+    if np.any(device_mask > 0):
+        border_ring = cv2.dilate(device_mask, np.ones((15, 15), np.uint8)) & (device_mask == 0)
+        if np.any(border_ring):
+            L_clean_bg[device_mask > 0] = float(np.median(L[border_ring]))
+
+    L_u8 = L_clean_bg.astype(np.uint8)
     L_med = cv2.medianBlur(L_u8, 17).astype(np.float32)
-    med_diff = np.abs(L - L_med)
+    med_diff = np.abs(L_clean_bg - L_med)
 
     k_micro = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (11, 11))
     morph_detail = cv2.add(
@@ -43,23 +51,24 @@ def build_cleaning_plan(
         cv2.morphologyEx(L_u8, cv2.MORPH_TOPHAT, k_micro)
     ).astype(np.float32)
 
-    fine_map = np.maximum(med_diff, morph_detail * 0.9)
+    fine_map = np.maximum(med_diff, morph_detail * 0.95)
 
-    # Локальные и средние пятна (убрали 181x181, чтобы не рисовать гигантские круги на виньетировании фона)
-    g_base = cv2.GaussianBlur(L, (17, 17), 0)
-    g_mid = cv2.GaussianBlur(L, (65, 65), 0)
-    g_large = cv2.GaussianBlur(L, (115, 115), 0)
+    # Многомасштабный поиск блеклых и средних пятен по всему фону и возле мыши
+    g_base = cv2.GaussianBlur(L_clean_bg, (15, 15), 0)
+    g_mid = cv2.GaussianBlur(L_clean_bg, (51, 51), 0)
+    g_large = cv2.GaussianBlur(L_clean_bg, (101, 101), 0)
     blob_map = np.maximum(np.abs(g_base - g_mid), np.abs(g_base - g_large))
 
-    open_vals = fine_map[dist_map > 80]
-    area_noise = max(0.50, float(np.median(open_vals) * 1.4826)) if len(open_vals) > 0 else 0.65
+    open_vals = fine_map[dist_map > 60]
+    area_noise = max(0.40, float(np.median(open_vals) * 1.4826)) if len(open_vals) > 0 else 0.55
 
-    mult = 1.0 if pass_idx == 1 else 0.85
-    dust_thresh = max(1.3, area_noise * 2.05) * mult
-    blob_thresh = max(1.25, area_noise * 1.75) * mult
+    # Повышенная чувствительность к блеклым пятнам и пыли возле мыши
+    mult = 1.0 if pass_idx == 1 else 0.80
+    dust_thresh = max(0.90, area_noise * 1.50) * mult
+    blob_thresh = max(0.80, area_noise * 1.30) * mult
 
     dust_bin = np.where((dist_map >= 1.0) & (fine_map > dust_thresh), 255, 0).astype(np.uint8)
-    blob_bin = np.where((dist_map >= 6.0) & (blob_map > blob_thresh), 255, 0).astype(np.uint8)
+    blob_bin = np.where((dist_map >= 2.0) & (blob_map > blob_thresh), 255, 0).astype(np.uint8)
 
     combined = cv2.bitwise_or(dust_bin, blob_bin)
     combined[dist_map < 1.0] = 0
@@ -71,14 +80,14 @@ def build_cleaning_plan(
     contours, _ = cv2.findContours(combined, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
 
     raw_items = []
-    border_margin = 10
+    border_margin = 8
     ring_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (17, 17))
 
     for cnt in contours:
         area = cv2.contourArea(cnt)
-        # Ловим мелкие пылинки от 3.5 px (как на 701% скриншоте) и ограничиваем верхний предел 25000 px,
-        # чтобы не обводить весь градиент фотобокса
-        if area < 3.5 or area > 25000:
+        arc_len = cv2.arcLength(cnt, closed=True)
+        # Ловим даже совсем мелкие точки и тонкие ворсинки (от 1.5 px или длины 5 px)
+        if (area < 1.5 and arc_len < 5.0) or area > 28000:
             continue
 
         x, y, bw, bh = cv2.boundingRect(cnt)
@@ -88,7 +97,7 @@ def build_cleaning_plan(
         (cx, cy), radius = cv2.minEnclosingCircle(cnt)
         ix, iy = int(cx), int(cy)
         d_here = float(dist_map[iy, ix])
-        near_dev = d_here < 130.0
+        near_dev = d_here < 140.0
 
         rect = cv2.minAreaRect(cnt)
         rw, rh = rect[1]
@@ -111,7 +120,7 @@ def build_cleaning_plan(
         if not np.any(core_mask > 0):
             continue
 
-        local_L = L[by1:by2, bx1:bx2]
+        local_L = L_clean_bg[by1:by2, bx1:bx2]
         local_dev = device_mask[by1:by2, bx1:bx2]
 
         ring_mask = cv2.bitwise_and(cv2.dilate(core_mask, ring_kernel), cv2.bitwise_not(core_mask))
@@ -121,13 +130,15 @@ def build_cleaning_plan(
 
         ring_vals = local_L[ring_mask > 0]
         local_bg_med = float(np.median(ring_vals))
-        local_bg_noise = max(0.45, float(np.median(np.abs(ring_vals - local_bg_med)) * 1.4826))
+        local_bg_noise = max(0.35, float(np.median(np.abs(ring_vals - local_bg_med)) * 1.4826))
         obj_peak_diff = float(np.max(np.abs(local_L[core_mask > 0] - local_bg_med)))
 
-        if obj_peak_diff < (local_bg_noise * 1.9):
+        # Мягкий порог 1.25 * noise — гарантированно берет блеклые пятна и пыль у самой мыши
+        if obj_peak_diff < (local_bg_noise * 1.25):
             continue
 
-        if area >= 55 and not is_enclosed_blob(local_L, core_mask, ring_mask):
+        # Проверяем замкнутость только для крупных размытых пятен (>= 90 px), чтобы не трогать градиент тени
+        if area >= 90 and not is_enclosed_blob(local_L, core_mask, ring_mask):
             continue
 
         dil_sz = 5 if near_dev else 7
@@ -162,13 +173,13 @@ def build_cleaning_plan(
             "is_elongated": is_elongated,
             "bbox": (bx1, by1, bx2, by2),
             "local_mask": local_mask,
-            "area": area,
+            "area": max(area, arc_len * 0.5),
             "contrast": obj_peak_diff,
             "near_device": near_dev,
-            "max_attempts": 4 if (near_dev or area >= 60 or obj_peak_diff > 3.5) else 3
+            "max_attempts": 4 if (near_dev or area >= 60 or obj_peak_diff > 3.0) else 3
         })
 
-    ordered_dicts = order_nearest_from_largest(raw_items)[:500]
+    ordered_dicts = order_nearest_from_largest(raw_items)[:4000]
 
     return [
         TaskInstruction(
