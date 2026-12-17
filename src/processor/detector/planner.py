@@ -34,17 +34,10 @@ def build_cleaning_plan(
     not_device = np.where(device_mask == 0, 255, 0).astype(np.uint8)
     dist_map = cv2.distanceTransform(not_device, cv2.DIST_L2, 5)
 
-    sw, sh = max(64, w // 4), max(64, h // 4)
-    L_small = cv2.resize(L, (sw, sh), interpolation=cv2.INTER_AREA).astype(np.uint8)
-    dev_small = cv2.resize(device_mask, (sw, sh), interpolation=cv2.INTER_NEAREST)
-    L_inpainted_small = cv2.inpaint(L_small, dev_small, 3, cv2.INPAINT_TELEA)
-    L_smooth_bg = cv2.resize(L_inpainted_small, (w, h), interpolation=cv2.INTER_LINEAR).astype(np.float32)
-
-    L_clean_bg = np.where(device_mask > 0, L_smooth_bg, L)
-
-    L_u8 = L_clean_bg.astype(np.uint8)
+    # 1. Точечный детектор пыли и крошек (работает на оригинальном L без искажения от inpaint)
+    L_u8 = L.astype(np.uint8)
     L_med_mid = cv2.medianBlur(L_u8, 17).astype(np.float32)
-    med_diff = np.abs(L_clean_bg - L_med_mid)
+    med_diff = np.abs(L - L_med_mid)
 
     k_micro = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
     morph_detail = cv2.add(
@@ -54,36 +47,38 @@ def build_cleaning_plan(
 
     fine_map = np.maximum(med_diff, morph_detail)
 
-    g_base = cv2.GaussianBlur(L_clean_bg, (15, 15), 0)
-    g_mid = cv2.GaussianBlur(L_clean_bg, (51, 51), 0)
-    g_large = cv2.GaussianBlur(L_clean_bg, (101, 101), 0)
+    # 2. Детектор широких пятен — строим нормированным размытием ТОЛЬКО по пикселям фона
+    # и включаем ТОЛЬКО на открытом фоне (dist >= 160 px), чтобы НИКОГДА не цеплять тень вдоль мыши!
+    valid_bg = (device_mask == 0).astype(np.float32)
+    g_base = cv2.GaussianBlur(L * valid_bg, (15, 15), 0) / (cv2.GaussianBlur(valid_bg, (15, 15), 0) + 1e-5)
+    g_mid = cv2.GaussianBlur(L * valid_bg, (55, 55), 0) / (cv2.GaussianBlur(valid_bg, (55, 55), 0) + 1e-5)
+    g_large = cv2.GaussianBlur(L * valid_bg, (105, 105), 0) / (cv2.GaussianBlur(valid_bg, (105, 105), 0) + 1e-5)
     blob_map = np.maximum(np.abs(g_base - g_mid), np.abs(g_base - g_large))
 
-    open_vals = fine_map[dist_map > 50]
+    open_vals = fine_map[dist_map > 160]
     area_noise = max(1.0, float(np.median(open_vals) * 1.4826)) if len(open_vals) > 0 else 1.5
 
-    # После CLAHE шум выше, поэтому порог привязываем к реальному MAD (2.6 * area_noise)
     mult = 1.0 if pass_idx == 1 else 0.85
-    dust_thresh = max(3.5, area_noise * 2.6) * mult
-    blob_thresh = max(2.8, area_noise * 2.1) * mult
+    dust_thresh = max(3.6, area_noise * 2.55) * mult
+    blob_thresh = max(2.8, area_noise * 2.05) * mult
 
-    dust_bin = np.where((dist_map >= 1.0) & (fine_map > dust_thresh), 255, 0).astype(np.uint8)
-    blob_bin = np.where((dist_map >= 2.0) & (blob_map > blob_thresh), 255, 0).astype(np.uint8)
+    # Пыль и крошки ищем везде от 2 px от маски мыши
+    dust_bin = np.where((dist_map >= 2.0) & (fine_map > dust_thresh), 255, 0).astype(np.uint8)
+    # Крупные мягкие пятна — строго дальше 160 px от мыши (вне зоны тени!)
+    blob_bin = np.where((dist_map >= 160.0) & (blob_map > blob_thresh), 255, 0).astype(np.uint8)
 
     combined = cv2.bitwise_or(dust_bin, blob_bin)
-    combined[dist_map < 1.0] = 0
+    combined[dist_map < 2.0] = 0
 
     if visited_mask is not None:
         combined[visited_mask > 0] = 0
 
     num_labels, labels, stats, centroids = cv2.connectedComponentsWithStats(combined, connectivity=8)
 
-    # Быстрый векторный отбор только тех компонент, у которых площадь от 2.5 до 35000 px
     valid_lbls = []
     if num_labels > 1:
         areas_all = stats[1:, cv2.CC_STAT_AREA]
-        valid_indices = np.where((areas_all >= 2.5) & (areas_all <= 35000))[0] + 1
-        # Сортируем по убыванию площади и ограничиваем до 2500 кандидатов, чтобы никогда не зависать
+        valid_indices = np.where((areas_all >= 2.5) & (areas_all <= 25000))[0] + 1
         if len(valid_indices) > 2500:
             order_by_area = np.argsort(areas_all[valid_indices - 1])[::-1][:2500]
             valid_indices = valid_indices[order_by_area]
@@ -98,6 +93,7 @@ def build_cleaning_plan(
         "raw_components_total": max(0, num_labels - 1),
         "candidates_after_area_filter": len(valid_lbls),
         "drop_border_margin": 0,
+        "drop_shadow_size_limit": 0,
         "drop_low_ring_contrast": 0,
         "drop_not_enclosed_blob": 0,
         "accepted_near_device": 0,
@@ -105,7 +101,7 @@ def build_cleaning_plan(
     }
 
     raw_items = []
-    border_margin = 6
+    border_margin = 8
     ring_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15))
 
     for lbl in valid_lbls:
@@ -123,7 +119,13 @@ def build_cleaning_plan(
         ix = min(w - 1, max(0, ix))
         iy = min(h - 1, max(0, iy))
         d_here = float(dist_map[iy, ix])
-        near_dev = d_here < 140.0
+        near_dev = d_here < 160.0
+
+        # В зоне тени (до 160 px от корпуса) разрешаем только крошки и волоски (<= 180 px),
+        # чтобы не затирать саму тень под корпусом
+        if near_dev and area > 180:
+            st["drop_shadow_size_limit"] += 1
+            continue
 
         pad = 12
         bx1, by1 = max(0, x - pad), max(0, y - pad)
@@ -146,11 +148,11 @@ def build_cleaning_plan(
         local_bg_noise = max(1.0, float(np.median(np.abs(ring_vals - local_bg_med)) * 1.4826))
         obj_peak_diff = float(np.max(np.abs(local_L[core_mask > 0] - local_bg_med)))
 
-        if obj_peak_diff < (local_bg_noise * 1.8):
+        if obj_peak_diff < (local_bg_noise * 1.85):
             st["drop_low_ring_contrast"] += 1
             continue
 
-        if area >= 180 and not near_dev and not is_enclosed_blob(local_L, core_mask, ring_mask):
+        if area >= 150 and not near_dev and not is_enclosed_blob(local_L, core_mask, ring_mask):
             st["drop_not_enclosed_blob"] += 1
             continue
 
