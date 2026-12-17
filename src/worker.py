@@ -37,7 +37,7 @@ class BatchWorker(QThread):
         self._executor = ProcessPoolExecutor(
             max_workers=self.max_workers,
             mp_context=ctx,
-            max_tasks_per_child=3
+            max_tasks_per_child=1
         )
         try:
             in_flight = {}

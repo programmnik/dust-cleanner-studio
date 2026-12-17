@@ -45,21 +45,21 @@ def is_enclosed_blob(local_L: np.ndarray, core_mask: np.ndarray, ring_mask: np.n
 
 def get_adaptive_L(img: np.ndarray, device_mask: np.ndarray, gamma: float) -> np.ndarray:
     """
-    Вытягивает скрытый контраст фона через CLAHE + растяжение яркости в зоне вне мыши,
-    чтобы даже бледные 1-2px точки на светлом или тёмном фоне давали мощный перепад.
+    Чистое линейное растяжение диапазона фона в канале L (без CLAHE, который
+    раздувает зерно матрицы на пустом фоне при пакетной обработке).
     """
-    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-    bg_pixels = gray[device_mask == 0]
-    if len(bg_pixels) > 0:
-        p5 = float(np.percentile(bg_pixels, 2))
-        p95 = float(np.percentile(bg_pixels, 98))
-        span = max(15.0, p95 - p5)
-        # Растягиваем реальный диапазон фона на всю шкалу 0..255
-        stretched = np.clip((gray.astype(np.float32) - p5) * (255.0 / span), 0, 255).astype(np.uint8)
-    else:
-        stretched = gray
+    lab = cv2.cvtColor(img, cv2.COLOR_BGR2LAB)
+    L_raw = lab[:, :, 0].astype(np.float32)
 
-    # Локальное усиление контраста (CLAHE) проявляет мельчайшие соринки в тени и на свету
-    clahe = cv2.createCLAHE(clipLimit=3.5, tileGridSize=(16, 16))
-    enhanced = clahe.apply(stretched)
-    return enhanced.astype(np.float32)
+    bg_mask = (device_mask == 0)
+    if np.any(bg_mask):
+        bg_pixels = L_raw[bg_mask]
+        p2 = float(np.percentile(bg_pixels, 2))
+        p98 = float(np.percentile(bg_pixels, 98))
+        span = max(20.0, p98 - p2)
+        stretched = np.clip((L_raw - p2) * (255.0 / span), 0, 255)
+    else:
+        stretched = L_raw
+
+    # Лёгкое сглаживание 3x3 убирает однопиксельное зерно матрицы, сохраняя все реальные соринки
+    return cv2.GaussianBlur(stretched, (3, 3), 0)
