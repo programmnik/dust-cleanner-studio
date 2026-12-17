@@ -44,8 +44,22 @@ def is_enclosed_blob(local_L: np.ndarray, core_mask: np.ndarray, ring_mask: np.n
     return same_sign_count >= 3
 
 def get_adaptive_L(img: np.ndarray, device_mask: np.ndarray, gamma: float) -> np.ndarray:
-    raw_L = cv2.cvtColor(img, cv2.COLOR_BGR2LAB)[:, :, 0]
-    bg_brightness = float(np.median(raw_L[device_mask == 0])) if np.any(device_mask == 0) else 128.0
-    detect_gamma = 2.2 if bg_brightness > 180.0 else gamma
-    gamma_img = adjust_gamma(img, detect_gamma)
-    return cv2.cvtColor(gamma_img, cv2.COLOR_BGR2LAB)[:, :, 0].astype(np.float32)
+    """
+    Вытягивает скрытый контраст фона через CLAHE + растяжение яркости в зоне вне мыши,
+    чтобы даже бледные 1-2px точки на светлом или тёмном фоне давали мощный перепад.
+    """
+    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    bg_pixels = gray[device_mask == 0]
+    if len(bg_pixels) > 0:
+        p5 = float(np.percentile(bg_pixels, 2))
+        p95 = float(np.percentile(bg_pixels, 98))
+        span = max(15.0, p95 - p5)
+        # Растягиваем реальный диапазон фона на всю шкалу 0..255
+        stretched = np.clip((gray.astype(np.float32) - p5) * (255.0 / span), 0, 255).astype(np.uint8)
+    else:
+        stretched = gray
+
+    # Локальное усиление контраста (CLAHE) проявляет мельчайшие соринки в тени и на свету
+    clahe = cv2.createCLAHE(clipLimit=3.5, tileGridSize=(16, 16))
+    enhanced = clahe.apply(stretched)
+    return enhanced.astype(np.float32)
