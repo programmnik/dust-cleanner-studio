@@ -17,7 +17,7 @@ def build_cleaning_plan(
     img: np.ndarray, device_mask: np.ndarray, gamma: float = 0.40,
     pass_idx: int = 1, visited_mask: np.ndarray | None = None, debug_stats: dict | None = None,
     dust_sens: int = 55, color_sens: int = 68, shadow_width_px: int = 150, max_shadow_spot: int = 3500,
-    dust_min_area: int = 3, broad_scale_px: int = 121, broad_max_area: int = 160000,
+    dust_min_area: int = 6, broad_scale_px: int = 121, broad_max_area: int = 160000,
     shadow_sens: int = 65, plane_z_min: int = 145
 ) -> list[TaskInstruction]:
     h, w = img.shape[:2]
@@ -26,7 +26,7 @@ def build_cleaning_plan(
 
     d_sc = max(0.55, 2.25 - (dust_sens / 100.0) * 1.55)
     l_noise = max(1.2, float(np.median(fine_map[far]) * 1.4826)) if np.any(far) else 1.5
-    dust_th = max(4.2, l_noise * 2.85 * d_sc) * (1.0 if pass_idx == 1 else 0.88)
+    dust_th = max(4.2, min(18.0, l_noise * 2.55) * d_sc) * (1.0 if pass_idx == 1 else 0.88)
 
     sh_bin = detect_shadow_transition_blobs(L_c, A_c, B_c, device_mask, dist_map, shadow_width_px, shadow_sens)
     br_bin = detect_broad_stains(L_c, A_c, B_c, device_mask, dist_map, shadow_width_px, dust_sens, color_sens, broad_scale_px)

@@ -54,7 +54,8 @@ def execute_instruction_with_verify(working_img: np.ndarray, instr: TaskInstruct
 
             alpha = cv2.GaussianBlur(step_mask.astype(np.float32) / 255.0, (f_sz, f_sz), 0)
             alpha[roi_dev > 0] = 0.0
-            a3 = (alpha * blend_max)[:, :, None]
+            eff_blend = 1.0 if attempt >= 1 else blend_max
+            a3 = (alpha * eff_blend)[:, :, None]
             roi_img = (target_clean.astype(np.float32) * a3 + roi_img.astype(np.float32) * (1.0 - a3)).astype(np.uint8)
             working_img[y1:y2, x1:x2] = roi_img
 
