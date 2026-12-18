@@ -61,7 +61,7 @@ class AppBridge(QObject):
         if key == "ui_lang": self._tr = load_translations(str(val))
         self.stateChanged.emit()
     @Slot()
-    def saveConfig(self): save_app_config(self._cfg); self._log += "✔ Настройки сохранены в env/config.json\n"; self.stateChanged.emit()
+    def saveConfig(self): save_app_config(self._cfg); self._log += "[OK] Настройки сохранены в env/config.json\n"; self.stateChanged.emit()
     @Slot()
     def resetConfig(self): self._cfg = reset_app_config(); self._tr = load_translations(self._cfg["ui_lang"]); self.stateChanged.emit()
     @Slot(QUrl, result=str)
@@ -84,7 +84,7 @@ class AppBridge(QObject):
     @Slot()
     def pingLanServer(self): _, self._srv_st = ping_server(self._cfg.get("lan_server_url", "")); self.stateChanged.emit()
     @Slot()
-    def shutdownServer(self): _, self._srv_st = shutdown_server(self._cfg.get("lan_server_url", "")); self._log += f"🔌 {self._srv_st}\n"; self.stateChanged.emit()
+    def shutdownServer(self): _, self._srv_st = shutdown_server(self._cfg.get("lan_server_url", "")); self._log += f"{self._srv_st}\n"; self.stateChanged.emit()
     @Slot(QUrl)
     def openEditorUrl(self, u: QUrl): self._ed_st = self._ed.open_image(u.toLocalFile(), self._cfg); self._ed_url = self._ed._tmp_preview.as_uri() + f"?t={id(self._ed_st)}"; self.stateChanged.emit()
     @Slot(float, float, float, float)
@@ -98,7 +98,7 @@ class AppBridge(QObject):
         targets = {x.strip().lower() for x in self.videoNames.replace("\n", ",").split(",") if x.strip()}
         tasks = []
         for f in self._files:
-            if not f.is_file(): self._log += f"⚠ Пропущен: {f}\n"; continue
+            if not f.is_file(): self._log += f"[WARN] Пропущен: {f}\n"; continue
             od = Path(self.outDir.strip()) if self.outDir.strip() else (f.parent / "output"); od.mkdir(parents=True, exist_ok=True)
             t = dict(self._cfg); t.update({"input_path": str(f), "output_dir": str(od), "record_video": self.videoAll or f.name.lower() in targets or f.stem.lower() in targets, "mask_preview_only": self.maskPreviewOnly, "save_debug_logs": self.saveLogs})
             tasks.append(t)

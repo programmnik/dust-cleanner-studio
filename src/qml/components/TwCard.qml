@@ -6,6 +6,7 @@ Rectangle {
     default property alias content: innerCol.data
     property string title: ""
 
+    Layout.fillWidth: true
     color: TwTokens.bgSurface
     border.color: TwTokens.borderSubtle
     border.width: 1
@@ -14,7 +15,9 @@ Rectangle {
 
     ColumnLayout {
         id: innerCol
-        anchors.fill: parent
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: parent.top
         anchors.margins: TwTokens.p4
         spacing: TwTokens.p2
 
@@ -24,6 +27,7 @@ Rectangle {
             color: TwTokens.accentPrimary
             font.pixelSize: 14
             font.bold: true
+            Layout.fillWidth: true
         }
     }
 }
