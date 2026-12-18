@@ -54,7 +54,7 @@ def process_single_image(task_data: dict) -> dict:
 
     corners_cleaned = smudge_corner_triangles(working_img, device_mask, gamma_val, write_frame if record_video else None)
     current_plan = build_cleaning_plan(working_img, device_mask, gamma=gamma_val, pass_idx=1, **d_kw)
-    max_ops = max(30, len(current_plan)) * 5
+    max_ops = max(150, len(current_plan)) * 12
     curr_x, curr_y, total_cleaned, total_ops, passes_done = w // 2, h // 2, 0, 0, 0
     w_logs = [f"=== WORKER LOG: {input_path.name} ===", f"initial_plan={len(current_plan)}, max_ops={max_ops}"]
 

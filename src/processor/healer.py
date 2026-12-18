@@ -18,7 +18,7 @@ def _seam_and_clean_ok(orig_roi: np.ndarray, cur_roi: np.ndarray, work_mask: np.
     L_cur = cv2.cvtColor(adjust_gamma(cur_roi, gamma_val), cv2.COLOR_BGR2LAB)[:, :, 0].astype(np.float32)
     L_ref = cv2.cvtColor(adjust_gamma(target_clean, gamma_val), cv2.COLOR_BGR2LAB)[:, :, 0].astype(np.float32)
     diff = np.abs(L_cur[work_mask > 0] - L_ref[work_mask > 0])
-    clean_ok = (float(np.max(diff)) < 0.85) and (float(np.mean(diff)) < 0.30)
+    clean_ok = (float(np.max(diff)) < 0.45) and (float(np.mean(diff)) < 0.15)
     if not near_dev:
         return clean_ok, True
     seam = cv2.bitwise_xor(cv2.dilate(work_mask, np.ones((5, 5), np.uint8)), cv2.erode(work_mask, np.ones((3, 3), np.uint8)))
