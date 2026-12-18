@@ -18,19 +18,35 @@ def request_ai_detections(server_url: str, img_bgr: np.ndarray, dev_mask: np.nda
     if not url:
         return [], "AI-детектор ПК: не задан локальный URL"
     try:
-        _, img_enc = cv2.imencode(".jpg", img_bgr, [cv2.IMWRITE_JPEG_QUALITY, 92])
-        _, msk_enc = cv2.imencode(".png", dev_mask)
+        h, w = img_bgr.shape[:2]
+        scale = min(1.0, 2048.0 / max(h, w))
+        if scale < 1.0:
+            sw, sh = int(w * scale), int(h * scale)
+            s_img = cv2.resize(img_bgr, (sw, sh), interpolation=cv2.INTER_AREA)
+            s_msk = cv2.resize(dev_mask, (sw, sh), interpolation=cv2.INTER_NEAREST)
+        else:
+            s_img, s_msk = img_bgr, dev_mask
+
+        _, img_enc = cv2.imencode(".jpg", s_img, [cv2.IMWRITE_JPEG_QUALITY, 90])
+        _, msk_enc = cv2.imencode(".png", s_msk)
         body, ctype = _encode_multipart(
-            {"sensitivity": sens, "min_area": min_area},
+            {"sensitivity": sens, "min_area": max(2, int(min_area * scale * scale))},
             {"image": ("img.jpg", img_enc.tobytes(), "image/jpeg"), "mask": ("mask.png", msk_enc.tobytes(), "image/png")}
         )
         req = urllib.request.Request(f"{url}/ai_detect", data=body, headers={"Content-Type": ctype}, method="POST")
         with urllib.request.urlopen(req, timeout=15) as resp:
             data = json.loads(resp.read().decode("utf-8"))
-            if data.get("status") == "ok":
-                items = data.get("defects", [])
-                return items, f"ПК AI-детектор ({url}, sens={sens}%): {len(items)} целей"
-            return [], f"ПК AI-детектор: ошибка {data}"
+            if data.get("status") != "ok":
+                return [], f"ПК AI-детектор: ошибка {data}"
+            items = data.get("defects", [])
+            inv = 1.0 / scale
+            for d in items:
+                d["cx"] = int(round(d["cx"] * inv))
+                d["cy"] = int(round(d["cy"] * inv))
+                d["radius"] = max(4, int(round(d["radius"] * inv)))
+                x1, y1, x2, y2 = d["bbox"]
+                d["bbox"] = [int(x1 * inv), int(y1 * inv), min(w, int(x2 * inv)), min(h, int(y2 * inv))]
+            return items, f"ПК AI-детектор ({url}, sens={sens}%): {len(items)} целей"
     except Exception as e:
         return [], f"ПК AI-детектор недоступен ({url}): {e}"
 
@@ -39,8 +55,8 @@ def request_ai_patch_review(server_url: str, before_roi: np.ndarray, after_roi: 
     if not url:
         return {"action": "accept", "reason": "no_url"}
     try:
-        _, b_enc = cv2.imencode(".jpg", before_roi, [cv2.IMWRITE_JPEG_QUALITY, 92])
-        _, a_enc = cv2.imencode(".jpg", after_roi, [cv2.IMWRITE_JPEG_QUALITY, 92])
+        _, b_enc = cv2.imencode(".jpg", before_roi, [cv2.IMWRITE_JPEG_QUALITY, 90])
+        _, a_enc = cv2.imencode(".jpg", after_roi, [cv2.IMWRITE_JPEG_QUALITY, 90])
         _, m_enc = cv2.imencode(".png", roi_dev)
         body, ctype = _encode_multipart(
             {"seam_lim": seam_lim, "res_lim": res_lim},
