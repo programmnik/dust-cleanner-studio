@@ -108,7 +108,13 @@ class AppBridge(QObject):
         self._worker.progress_updated.connect(self._on_prog); self._worker.step_logged.connect(self._on_step); self._worker.finished_all.connect(self._on_done); self._worker.start(); self.stateChanged.emit()
     def _on_step(self, msg, pct): self._p_val = pct; self._log += msg + "\n"; self.stateChanged.emit()
     def _on_prog(self, d, t, msg): self._p_val = int(d * 100 / max(1, t)); self._log += msg + "\n"; self.stateChanged.emit()
-    def _on_done(self): self._log += "=== Готово! ===\n"; self.stateChanged.emit()
+    def _on_done(self):
+        self._log += "=== Готово! ===\n"
+        if self.saveLogs and self._files:
+            od = Path(self.outDir.strip()) if self.outDir.strip() else (self._files[0].parent / "output")
+            od.mkdir(parents=True, exist_ok=True)
+            (od / "session_log.txt").write_text(self._log, encoding="utf-8")
+        self.stateChanged.emit()
     @Slot()
     def stopBatch(self):
         if self._worker and self._worker.isRunning(): self._worker.cancel()

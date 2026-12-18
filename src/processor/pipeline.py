@@ -77,7 +77,7 @@ def process_single_image(task_data: dict) -> dict:
             current_plan.append(TaskInstruction(d["cx"], d["cy"], d["radius"], max(4, d["radius"] // 2), 0.0, 0.0, False, (x1, y1, x2, y2), lm, float(lm.size), 3.0, d["near_device"], 3, d["defect_type"]))
 
     emit(f"4/6 Детектор: классика={classic_cnt} | {ai_log_msg} | всего={len(current_plan)}", 45)
-    max_ops = min(450, max(40, len(current_plan)) * 3)
+    max_ops = min(1500, max(120, len(current_plan)) * 4)
     curr_x, curr_y, total_cleaned, total_ops, passes_done = w // 2, h // 2, 0, 0, 0
     ai_stats = {"accept": 0, "retry": 0, "rollback": 0, "last_reason": "-"}
     w_logs = [f"=== WORKER LOG: {input_path.name} ===", f"classic={classic_cnt}, {ai_log_msg}, max_ops={max_ops}"]
@@ -100,6 +100,8 @@ def process_single_image(task_data: dict) -> dict:
                         write_frame(adjust_gamma(working_img, gamma_val), lbl, (int(curr_x + (sx - curr_x) * t), int(curr_y + (sy - curr_y) * t), instr.brush_radius, False))
                 try:
                     attempts = execute_instruction_with_verify(working_img, instr, device_mask, gamma_val, write_frame if record_video else None, lbl, w_cfg=task_data, ai_stats=ai_stats)
+                    if save_logs:
+                        w_logs.append(f"pass={pass_idx} ({instr.cx},{instr.cy}) r={instr.radius} type={instr.defect_type} near={instr.near_device} attempts={attempts} critic={ai_stats.get('last_reason', '-')}")
                     total_cleaned += 1; total_ops += max(1, attempts); curr_x, curr_y = instr.cx, instr.cy
                 except Exception as step_err:
                     w_logs.append(f"WARN step ({instr.cx},{instr.cy}) {instr.defect_type}: {step_err}")
