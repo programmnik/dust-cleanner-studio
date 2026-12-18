@@ -1,7 +1,6 @@
 import os
 from pathlib import Path
 import urllib.request
-import urllib.error
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QFormLayout, QSpinBox,
     QDoubleSpinBox, QCheckBox, QLabel, QGroupBox, QLineEdit, QComboBox, QPushButton
@@ -46,7 +45,7 @@ class SettingsTab(QWidget):
         self.combo_seg_mode.addItems([
             "Авто (Облако HuggingFace BiRefNet -> если нет сети, локально)",
             "Только облако API (HuggingFace BiRefNet / RMBG-2.0)",
-            "Только локально (isnet-general-use, экономия ОЗУ)"
+            "Только локальная нейросеть (офлайн, авто-гамма + CLAHE)"
         ])
         ai_form.addRow("Режим сегментации:", self.combo_seg_mode)
 
@@ -61,7 +60,7 @@ class SettingsTab(QWidget):
         ai_form.addRow("HuggingFace API Token:", token_row)
 
         self.hf_model_edit = QLineEdit()
-        self.hf_model_edit.setPlaceholderText("ZhengPeng7/BiRefNet")
+        self.hf_model_edit.setPlaceholderText("ZhengPeng7/BiRefNet_demo")
         ai_form.addRow("Модель в облаке:", self.hf_model_edit)
 
         self.lbl_api_status = QLabel("Статус API: токен синхронизируется с env/.env")
@@ -86,8 +85,16 @@ class SettingsTab(QWidget):
         perf_form.addRow("", self.lbl_cpu_info)
         layout.addWidget(perf_group)
 
-        algo_group = QGroupBox("Параметры поиска и ретуши")
+        algo_group = QGroupBox("Параметры защиты устройства и ретуши")
         algo_form = QFormLayout(algo_group)
+
+        self.spin_confidence = QSpinBox()
+        self.spin_confidence.setRange(50, 99)
+        self.spin_confidence.setSuffix(" %")
+        self.spin_confidence.setToolTip(
+            "Насколько программа должна быть уверена, что пиксель НЕ является мышкой (92-98% накрывает даже блики и белые мыши)"
+        )
+        algo_form.addRow("Уверенность, что это НЕ мышь (для API и локально):", self.spin_confidence)
 
         self.spin_gamma = QDoubleSpinBox()
         self.spin_gamma.setRange(0.15, 0.95)
@@ -107,6 +114,7 @@ class SettingsTab(QWidget):
         self.hf_model_edit.textChanged.connect(self.save_settings)
         self.chk_adaptive.toggled.connect(self.save_settings)
         self.spin_workers.valueChanged.connect(self.save_settings)
+        self.spin_confidence.valueChanged.connect(self.save_settings)
         self.spin_gamma.valueChanged.connect(self.save_settings)
         self.spin_padding.valueChanged.connect(self.save_settings)
 
@@ -144,8 +152,8 @@ class SettingsTab(QWidget):
         saved_token = str(self.settings.value("hf_token", "")).strip()
         final_token = env_token or saved_token
 
-        saved_model = str(self.settings.value("hf_model", "ZhengPeng7/BiRefNet")).strip()
-        final_model = env_model or saved_model or "ZhengPeng7/BiRefNet"
+        saved_model = str(self.settings.value("hf_model", "ZhengPeng7/BiRefNet_demo")).strip()
+        final_model = env_model or saved_model or "ZhengPeng7/BiRefNet_demo"
 
         self.combo_seg_mode.setCurrentIndex(int(self.settings.value("seg_mode", 0)))
         self.hf_token_edit.setText(final_token)
@@ -155,18 +163,20 @@ class SettingsTab(QWidget):
         self.chk_adaptive.setChecked(adaptive)
         self.spin_workers.setValue(int(self.settings.value("workers", 1)))
         self.spin_workers.setEnabled(not adaptive)
+        self.spin_confidence.setValue(int(self.settings.value("bg_confidence", 94)))
         self.spin_gamma.setValue(float(self.settings.value("gamma", 0.40)))
-        self.spin_padding.setValue(int(self.settings.value("padding", 3)))
+        self.spin_padding.setValue(int(self.settings.value("padding", 4)))
 
     def save_settings(self):
         token = self.hf_token_edit.text().strip()
-        model = self.hf_model_edit.text().strip() or "ZhengPeng7/BiRefNet"
+        model = self.hf_model_edit.text().strip() or "ZhengPeng7/BiRefNet_demo"
 
         self.settings.setValue("seg_mode", self.combo_seg_mode.currentIndex())
         self.settings.setValue("hf_token", token)
         self.settings.setValue("hf_model", model)
         self.settings.setValue("adaptive", self.chk_adaptive.isChecked())
         self.settings.setValue("workers", self.spin_workers.value())
+        self.settings.setValue("bg_confidence", self.spin_confidence.value())
         self.settings.setValue("gamma", self.spin_gamma.value())
         self.settings.setValue("padding", self.spin_padding.value())
 
@@ -180,9 +190,10 @@ class SettingsTab(QWidget):
         return {
             "seg_mode": self.combo_seg_mode.currentIndex(),
             "hf_token": token,
-            "hf_model": self.hf_model_edit.text().strip() or "ZhengPeng7/BiRefNet",
+            "hf_model": self.hf_model_edit.text().strip() or "ZhengPeng7/BiRefNet_demo",
             "adaptive": self.chk_adaptive.isChecked(),
             "workers": self.spin_workers.value(),
+            "bg_confidence": self.spin_confidence.value(),
             "gamma": self.spin_gamma.value(),
             "padding": self.spin_padding.value(),
         }

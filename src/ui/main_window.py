@@ -67,7 +67,7 @@ class MainWindow(QMainWindow):
                 "output_dir": str(out_dir),
                 "record_video": need_video, "mask_preview_only": self.work_tab.chk_mask_preview.isChecked(),
                 "gamma": cfg["gamma"],
-                "padding": cfg["padding"], "seg_mode": cfg["seg_mode"], "hf_token": cfg["hf_token"], "hf_model": cfg["hf_model"],
+                "padding": cfg["padding"], "seg_mode": cfg["seg_mode"], "hf_token": cfg["hf_token"], "hf_model": cfg["hf_model"], "bg_confidence": cfg["bg_confidence"],
             })
 
         actual_workers = min(optimal_workers, len(tasks))

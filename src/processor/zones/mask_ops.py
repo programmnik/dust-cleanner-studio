@@ -11,11 +11,12 @@ def adjust_gamma(image: np.ndarray, gamma: float = 0.40) -> np.ndarray:
 
 def segment_three_zones(
     img: np.ndarray,
-    device_padding: int = 3,
+    device_padding: int = 4,
     audit_info: dict | None = None,
     seg_mode: int = 0,
     hf_token: str = "",
-    hf_model: str = "ZhengPeng7/BiRefNet_demo"
+    hf_model: str = "ZhengPeng7/BiRefNet_demo",
+    bg_confidence: int = 94
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     h, w = img.shape[:2]
     alpha_full = None
@@ -38,7 +39,12 @@ def segment_three_zones(
         alpha_full, local_tag = run_local_isnet(img, use_pre_enhance=True)
         source_label = local_tag if not source_label else f"{local_tag} [{source_label}]"
 
-    raw_dev = np.where(alpha_full >= 110, 255, 0).astype(np.uint8)
+    # Переводим уверенность "это НЕ мышь" (50..99%) в порог альфа-канала (127..3):
+    # при 94% -> alpha >= 15: любой намёк на скос, блик или белый корпус накрывается маской!
+    conf_clamped = max(50, min(99, int(bg_confidence)))
+    alpha_thresh = max(3, int(round(255.0 * (1.0 - conf_clamped / 100.0))))
+
+    raw_dev = np.where(alpha_full >= alpha_thresh, 255, 0).astype(np.uint8)
     del alpha_full
 
     min_obj_area = max(500, int(w * h * 0.0001))
@@ -49,17 +55,18 @@ def segment_three_zones(
         valid_labels[1:] = np.where(areas > min_obj_area, 255, 0)
     clean_dev = valid_labels[labels]
 
+    # Заливаем внутренние замкнутые полости корпуса
     inv_dev = cv2.bitwise_not(clean_dev)
     ff_mask = np.zeros((h + 2, w + 2), dtype=np.uint8)
     cv2.floodFill(inv_dev, ff_mask, (0, 0), 128)
     interior_holes = np.where(inv_dev == 255, 255, 0).astype(np.uint8)
     clean_dev = cv2.bitwise_or(clean_dev, interior_holes)
 
-    pad = max(1, min(int(device_padding), 12))
+    pad = max(1, min(int(device_padding), 20))
     device_mask = cv2.dilate(clean_dev, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (pad * 2 + 1, pad * 2 + 1)))
 
     if audit_info is not None:
-        audit_info["mask_boundary_test"] = f"{source_label} (pad={pad}px)"
+        audit_info["mask_boundary_test"] = f"{source_label} | conf={conf_clamped}% (alpha>={alpha_thresh}, pad={pad}px)"
 
     shadow_span = max(120, int(max(w, h) * 0.055))
     sh_k = (shadow_span // 2) * 2 + 1
