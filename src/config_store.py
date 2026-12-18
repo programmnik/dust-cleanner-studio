@@ -11,25 +11,25 @@ DEFAULT_CONFIG = {
     "gamma": 0.40,
     "adaptive": True,
     "workers": 2,
-    "dust_sens": 55,
-    "dust_min_area": 6,
-    "color_sens": 68,
+    "dust_sens": 52,
+    "dust_min_area": 8,
+    "color_sens": 62,
     "broad_scale_px": 121,
     "broad_max_area": 160000,
     "shadow_width_px": 150,
-    "shadow_sens": 65,
+    "shadow_sens": 58,
     "max_shadow_spot": 3500,
-    "plane_z_min": 145,
+    "plane_z_min": 165,
     "near_method": 1,
-    "near_donor_r": 7,
+    "near_donor_r": 8,
     "near_halo_px": 2,
     "near_feather": 5,
     "near_blend": 95,
     "far_method": 2,
-    "far_donor_r": 22,
+    "far_donor_r": 24,
     "far_halo_px": 6,
     "far_feather": 15,
-    "far_blend": 95,
+    "far_blend": 98,
 }
 
 def load_app_config() -> dict:
@@ -48,3 +48,8 @@ def save_app_config(cfg: dict):
     merged = dict(DEFAULT_CONFIG)
     merged.update(cfg)
     CONFIG_FILE.write_text(json.dumps(merged, indent=2, ensure_ascii=False), encoding="utf-8")
+
+def reset_app_config() -> dict:
+    if CONFIG_FILE.is_file():
+        CONFIG_FILE.unlink()
+    return dict(DEFAULT_CONFIG)

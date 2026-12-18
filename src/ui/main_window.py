@@ -41,6 +41,9 @@ class MainWindow(QMainWindow):
         video_all, target_names = self.work_tab.get_video_targets()
         tasks = []
         for fpath in files:
+            if not fpath.is_file():
+                self.work_tab.append_log(f"⚠ Пропущен (файл не найден): {fpath}")
+                continue
             out_dir = Path(custom_out) if custom_out else (fpath.parent / "output")
             out_dir.mkdir(parents=True, exist_ok=True)
             need_vid = video_all or (fpath.name.lower() in target_names) or (fpath.stem.lower() in target_names)
@@ -52,6 +55,9 @@ class MainWindow(QMainWindow):
             })
             tasks.append(t_item)
 
+        if not tasks:
+            QMessageBox.warning(self, "Внимание", "Ни один из выбранных файлов не найден на диске.")
+            return
         self.work_tab.set_running_state(True)
         self.work_tab.progress_bar.setMaximum(len(tasks))
         self.work_tab.progress_bar.setValue(0)

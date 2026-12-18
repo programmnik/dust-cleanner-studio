@@ -29,14 +29,13 @@ def detect_broad_stains(
     if not np.any(far_s):
         return np.zeros_like(device_mask)
 
-    l_noise = max(0.35, float(np.median(dL[far_s]) * 1.4826))
-    c_noise = max(0.30, float(np.median(dC[far_s]) * 1.4826))
-    l_scale = max(0.65, 2.75 - (dust_sens / 100.0) * 1.85)
-    c_scale = max(0.60, 2.65 - (color_sens / 100.0) * 1.85)
+    l_noise = max(0.55, float(np.median(dL[far_s]) * 1.4826))
+    c_noise = max(0.45, float(np.median(dC[far_s]) * 1.4826))
+    l_scale = max(1.10, 3.60 - (dust_sens / 100.0) * 2.10)
+    c_scale = max(1.05, 3.40 - (color_sens / 100.0) * 2.00)
 
-    # На открытом фоне ловим и серые, и жёлтые широкие пятна; в зоне тени — жёлтые/цветные пятна вплоть до границы
-    l_blobs = far_s & (dL > max(1.0, l_noise * l_scale))
-    c_blobs = (far_s | near_s) & (dC > max(0.85, c_noise * c_scale))
+    l_blobs = far_s & (dL > max(1.6, l_noise * l_scale))
+    c_blobs = (far_s | near_s) & (dC > max(1.3, c_noise * c_scale))
 
     mask_s = np.where(l_blobs | c_blobs, 255, 0).astype(np.uint8)
     mask_s = cv2.morphologyEx(mask_s, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7)))

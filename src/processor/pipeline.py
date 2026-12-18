@@ -15,6 +15,8 @@ def process_single_image(task_data: dict) -> dict:
     input_path, output_dir = Path(task_data["input_path"]), Path(task_data["output_dir"])
     record_video, gamma_val = task_data["record_video"], float(task_data.get("gamma", 0.40))
     save_logs = bool(task_data.get("save_debug_logs", False))
+    if not input_path.is_file():
+        return {"file": input_path.name, "status": "error", "msg": "Файл не существует"}
     img = cv2.imread(str(input_path))
     if img is None:
         return {"file": input_path.name, "status": "error", "msg": "Не удалось открыть файл"}

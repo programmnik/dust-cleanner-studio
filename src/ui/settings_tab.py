@@ -1,9 +1,9 @@
 from PySide6.QtWidgets import (
-    QWidget, QVBoxLayout, QSplitter, QTreeWidget, QTreeWidgetItem,
+    QWidget, QVBoxLayout, QHBoxLayout, QSplitter, QTreeWidget, QTreeWidgetItem,
     QStackedWidget, QPushButton, QMessageBox, QScrollArea
 )
 from PySide6.QtCore import Qt
-from config_store import load_app_config, save_app_config
+from config_store import load_app_config, save_app_config, reset_app_config
 from .lan_client import normalize_url, ping_server, shutdown_server
 from .settings_pages import build_settings_pages
 
@@ -41,10 +41,18 @@ class SettingsTab(QWidget):
         split.setStretchFactor(1, 1)
         outer.addWidget(split)
 
-        btn_save = QPushButton("💾 Сохранить все настройки в файл (env/config.json)")
+        btn_row = QHBoxLayout()
+        btn_save = QPushButton("💾 Сохранить настройки (env/config.json)")
         btn_save.setStyleSheet("background-color: #16a34a; color: white; font-weight: bold; padding: 9px;")
         btn_save.clicked.connect(self._on_save_clicked)
-        outer.addWidget(btn_save)
+
+        btn_reset = QPushButton("🔄 Сбросить по умолчанию")
+        btn_reset.setStyleSheet("background-color: #334155; color: #f8fafc; font-weight: bold; padding: 9px;")
+        btn_reset.clicked.connect(self._on_reset_clicked)
+
+        btn_row.addWidget(btn_save, 2)
+        btn_row.addWidget(btn_reset, 1)
+        outer.addLayout(btn_row)
 
     def _on_tree_select(self, cur, _prev):
         if cur is not None:
@@ -79,7 +87,7 @@ class SettingsTab(QWidget):
         c = load_app_config()
         for w, k in self._field_map():
             if hasattr(w, "setCurrentIndex"): w.setCurrentIndex(int(c[k]))
-            elif hasattr(w, "setText"): w.setText(str(c[k]))
+            elif w is self.ed_url: w.setText(str(c[k]))
             elif hasattr(w, "setChecked"): w.setChecked(bool(c[k]))
             else: w.setValue(c[k])
 
@@ -95,3 +103,9 @@ class SettingsTab(QWidget):
     def _on_save_clicked(self):
         save_app_config(self.get_config())
         QMessageBox.information(self, "Сохранено", "Все настройки записаны в env/config.json")
+
+    def _on_reset_clicked(self):
+        if QMessageBox.question(self, "Сброс настроек", "Удалить env/config.json и вернуть настройки по умолчанию?") == QMessageBox.StandardButton.Yes:
+            reset_app_config()
+            self.load_settings()
+            QMessageBox.information(self, "Сброшено", "Настройки возвращены к значениям по умолчанию.")
