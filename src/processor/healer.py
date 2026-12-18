@@ -13,17 +13,14 @@ def draw_brush_cursor(frame: np.ndarray, x: int, y: int, radius: int, active: bo
     cv2.circle(frame, (x, y), radius, color, 1, cv2.LINE_AA)
 
 def _seam_and_clean_ok(orig_roi: np.ndarray, cur_roi: np.ndarray, work_mask: np.ndarray, target_clean: np.ndarray, gamma_val: float, near_dev: bool) -> tuple[bool, bool]:
-    # Проверяем внутреннее ядро пятна, а не полупрозрачные размытые края пера
     core_chk = cv2.erode(work_mask, np.ones((3, 3), np.uint8))
     chk = core_chk if np.any(core_chk > 0) else work_mask
     if not np.any(chk > 0):
         return True, True
-
     L_cur = cv2.cvtColor(adjust_gamma(cur_roi, gamma_val), cv2.COLOR_BGR2LAB)[:, :, 0].astype(np.float32)
     L_ref = cv2.cvtColor(adjust_gamma(target_clean, gamma_val), cv2.COLOR_BGR2LAB)[:, :, 0].astype(np.float32)
     diff = np.abs(L_cur[chk > 0] - L_ref[chk > 0])
     clean_ok = (float(np.percentile(diff, 90)) < 0.75) and (float(np.mean(diff)) < 0.35)
-
     if not near_dev:
         return clean_ok, True
     seam = cv2.bitwise_xor(cv2.dilate(work_mask, np.ones((5, 5), np.uint8)), chk)
@@ -31,7 +28,7 @@ def _seam_and_clean_ok(orig_roi: np.ndarray, cur_roi: np.ndarray, work_mask: np.
         return clean_ok, True
     g_orig = cv2.Laplacian(cv2.cvtColor(orig_roi, cv2.COLOR_BGR2GRAY).astype(np.float32), cv2.CV_32F)
     g_cur = cv2.Laplacian(cv2.cvtColor(cur_roi, cv2.COLOR_BGR2GRAY).astype(np.float32), cv2.CV_32F)
-    seam_ok = float(np.percentile(np.abs(g_cur[seam > 0]), 90)) <= float(np.percentile(np.abs(g_orig[seam > 0]), 90)) + 2.8
+    seam_ok = float(np.percentile(np.abs(g_cur[seam > 0]), 90)) <= float(np.percentile(np.abs(g_orig[seam > 0]), 90)) + 2.2
     return clean_ok, seam_ok
 
 def execute_instruction_with_verify(working_img: np.ndarray, instr: TaskInstruction, device_mask: np.ndarray, gamma_val: float, write_frame_cb, pass_label: str, w_cfg: dict | None = None) -> int:
@@ -54,18 +51,23 @@ def execute_instruction_with_verify(working_img: np.ndarray, instr: TaskInstruct
     base_mask = np.zeros((y2 - y1, x2 - x1), dtype=np.uint8)
     base_mask[by1 - y1:by2 - y1, bx1 - x1:bx2 - x1] = instr.local_mask
 
-    dil_k = 7 if (instr.near_device and dtype == "color_stain") else (5 if instr.near_device else 13)
+    # Запретная зона пера: минимум 3 px от контура мыши и провода, чтобы перо никогда не касалось устройства
+    dist_to_dev = cv2.distanceTransform(np.where(roi_dev == 0, 255, 0).astype(np.uint8), cv2.DIST_L2, 5)
+    no_touch_zone = dist_to_dev <= 3.0
+
+    dil_k = 5 if (instr.near_device and dtype == "color_stain") else (3 if instr.near_device else 13)
     work_mask = cv2.dilate(base_mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (dil_k, dil_k)))
-    work_mask[roi_dev > 0] = 0
+    work_mask[no_touch_zone] = 0
     if not np.any(work_mask > 0):
         return 0
 
+    min_d = float(np.min(dist_to_dev[work_mask > 0]))
+    safe_feather_cap = max(3, int(min_d) * 2 - 3)
     strict_fb = False
     target_clean = build_near_mouse_reference(roi_img, work_mask, roi_dev, method, donor_r, halo_px, dtype, False, keep_luma) if instr.near_device else build_far_background_reference(roi_img, work_mask, roi_dev, method, donor_r, halo_px)
     yy, xx = np.mgrid[0:(y2 - y1), 0:(x2 - x1)].astype(np.float32)
     dist_m = np.hypot(xx - (instr.cx - x1), yy - (instr.cy - y1))
-    max_span = max(2.0, float(instr.radius + (2 if instr.near_device else 6)))
-    # Если видео не пишется, для мелкой пыли достаточно 2 шагов вместо 8 — ускоряет обработку в 4 раза
+    max_span = max(2.0, float(instr.radius + (1 if instr.near_device else 6)))
     sub_steps = int(cfg.get("near_sub_steps", 8)) if (write_frame_cb is not None and (instr.near_device or dtype != "dust")) else (4 if instr.near_device else 2)
 
     attempts_used = 0
@@ -73,13 +75,14 @@ def execute_instruction_with_verify(working_img: np.ndarray, instr: TaskInstruct
         attempts_used, backup_roi = attempt + 1, roi_img.copy()
         for s in range(sub_steps):
             prog = (s + 1) / float(sub_steps)
-            cur_brush = max(2, int(round(instr.brush_radius * (1.0 - 0.45 * prog))))
-            f_sz = max(3, ((feather_base + (4 if strict_fb else 0)) // 2) * 2 + 1)
+            cur_brush = max(2, min(int(min_d) - 2, int(round(instr.brush_radius * (1.0 - 0.45 * prog)))))
+            raw_f = feather_base + (2 if strict_fb else 0)
+            f_sz = max(3, (min(raw_f, safe_feather_cap) // 2) * 2 + 1)
             step_mask = np.where((work_mask > 0) & (dist_m >= max_span * max(0.0, 1.0 - prog * 1.15)), 255, 0).astype(np.uint8)
             if not np.any(step_mask > 0):
                 step_mask = work_mask.copy()
             alpha = cv2.GaussianBlur(step_mask.astype(np.float32) / 255.0, (f_sz, f_sz), 0)
-            alpha[roi_dev > 0] = 0.0
+            alpha[no_touch_zone] = 0.0
             a3 = (alpha * (1.0 if attempt >= 1 else blend_max))[:, :, None]
             roi_img = (target_clean.astype(np.float32) * a3 + roi_img.astype(np.float32) * (1.0 - a3)).astype(np.uint8)
             working_img[y1:y2, x1:x2] = roi_img
