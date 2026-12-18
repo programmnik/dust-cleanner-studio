@@ -69,7 +69,7 @@ def execute_instruction_with_verify(working_img: np.ndarray, instr: TaskInstruct
     sub_steps = int(cfg.get("near_sub_steps", 8)) if (write_frame_cb is not None and (instr.near_device or dtype != "dust")) else (4 if instr.near_device else 2)
 
     attempts_used = 0
-    for attempt in range(min(4, instr.max_attempts)):
+    for attempt in range(min(2, instr.max_attempts)):
         attempts_used, backup_roi = attempt + 1, roi_img.copy()
         for s in range(sub_steps):
             prog = (s + 1) / float(sub_steps)

@@ -27,11 +27,11 @@ def build_cleaning_plan(
 
     d_sc = max(0.55, 2.25 - (dust_sens / 100.0) * 1.55)
     l_noise = max(1.2, float(np.median(fine_map[far]) * 1.4826)) if np.any(far) else 1.5
-    dust_th = max(3.6, min(14.0, l_noise * 2.55) * d_sc) * (1.0 if pass_idx == 1 else 0.88)
+    dust_th = max(5.2, min(18.0, l_noise * 3.15) * d_sc) * (1.0 if pass_idx == 1 else 0.88)
 
     c_sh, g_sh = detect_shadow_transition_blobs(L_c, A_c, B_c, device_mask, dist_map, shadow_width_px, shadow_sens, color_sens)
     br_bin = detect_broad_stains(L_c, A_c, B_c, device_mask, dist_map, shadow_width_px, dust_sens, color_sens, broad_scale_px)
-    du_bin = np.where((device_mask == 0) & (dist_map >= 2.0) & (fine_map > dust_th), 255, 0).astype(np.uint8)
+    du_bin = np.where((device_mask == 0) & (dist_map >= 8.0) & (fine_map > dust_th), 255, 0).astype(np.uint8)
 
     color_all = cv2.bitwise_or(c_sh, br_bin)
     combined = cv2.bitwise_or(color_all, cv2.bitwise_or(g_sh, du_bin))
@@ -55,7 +55,7 @@ def build_cleaning_plan(
         ix, iy = min(w - 1, max(0, int(round(centroids[lbl][0])))), min(h - 1, max(0, int(round(centroids[lbl][1]))))
         near_dev = float(dist_map[iy, ix]) < float(shadow_width_px)
         is_color = bool(np.any(c_sh[y:y+bh, x:x+bw] > 0))
-        if near_dev and not is_color and area > max_shadow_spot:
+        if near_dev and (area > max_shadow_spot or is_elong):
             continue
 
         ring_sz = max(19, min(85, int(max(bw, bh) * 0.35)))

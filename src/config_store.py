@@ -14,7 +14,7 @@ DEFAULT_CONFIG = {
     "adaptive": True,
     "workers": 2,
     "dust_sens": 55,
-    "dust_min_area": 4,
+    "dust_min_area": 10,
     "color_sens": 68,
     "broad_scale_px": 121,
     "broad_max_area": 160000,
