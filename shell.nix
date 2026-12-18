@@ -5,13 +5,16 @@ pkgs.mkShell {
     python312
     stdenv.cc.cc.lib
     zlib
+    zstd
     libGL
+    libglvnd
     glib
     libxkbcommon
     libx11
     libxcb
     libxext
     libxrender
+    xcbutilcursor
     fontconfig
     freetype
     dbus
@@ -22,13 +25,16 @@ pkgs.mkShell {
     export LD_LIBRARY_PATH="${pkgs.lib.makeLibraryPath [
       pkgs.stdenv.cc.cc.lib
       pkgs.zlib
+      pkgs.zstd
       pkgs.libGL
+      pkgs.libglvnd
       pkgs.glib
       pkgs.libxkbcommon
       pkgs.libx11
       pkgs.libxcb
       pkgs.libxext
       pkgs.libxrender
+      pkgs.xcbutilcursor
       pkgs.fontconfig
       pkgs.freetype
       pkgs.dbus
