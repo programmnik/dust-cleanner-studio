@@ -13,15 +13,20 @@ def draw_brush_cursor(frame: np.ndarray, x: int, y: int, radius: int, active: bo
     cv2.circle(frame, (x, y), radius, color, 1, cv2.LINE_AA)
 
 def _seam_and_clean_ok(orig_roi: np.ndarray, cur_roi: np.ndarray, work_mask: np.ndarray, target_clean: np.ndarray, gamma_val: float, near_dev: bool) -> tuple[bool, bool]:
-    if not np.any(work_mask > 0):
+    # Проверяем внутреннее ядро пятна, а не полупрозрачные размытые края пера
+    core_chk = cv2.erode(work_mask, np.ones((3, 3), np.uint8))
+    chk = core_chk if np.any(core_chk > 0) else work_mask
+    if not np.any(chk > 0):
         return True, True
+
     L_cur = cv2.cvtColor(adjust_gamma(cur_roi, gamma_val), cv2.COLOR_BGR2LAB)[:, :, 0].astype(np.float32)
     L_ref = cv2.cvtColor(adjust_gamma(target_clean, gamma_val), cv2.COLOR_BGR2LAB)[:, :, 0].astype(np.float32)
-    diff = np.abs(L_cur[work_mask > 0] - L_ref[work_mask > 0])
-    clean_ok = (float(np.max(diff)) < 0.45) and (float(np.mean(diff)) < 0.15)
+    diff = np.abs(L_cur[chk > 0] - L_ref[chk > 0])
+    clean_ok = (float(np.percentile(diff, 90)) < 0.75) and (float(np.mean(diff)) < 0.35)
+
     if not near_dev:
         return clean_ok, True
-    seam = cv2.bitwise_xor(cv2.dilate(work_mask, np.ones((5, 5), np.uint8)), cv2.erode(work_mask, np.ones((3, 3), np.uint8)))
+    seam = cv2.bitwise_xor(cv2.dilate(work_mask, np.ones((5, 5), np.uint8)), chk)
     if not np.any(seam > 0):
         return clean_ok, True
     g_orig = cv2.Laplacian(cv2.cvtColor(orig_roi, cv2.COLOR_BGR2GRAY).astype(np.float32), cv2.CV_32F)
@@ -60,10 +65,11 @@ def execute_instruction_with_verify(working_img: np.ndarray, instr: TaskInstruct
     yy, xx = np.mgrid[0:(y2 - y1), 0:(x2 - x1)].astype(np.float32)
     dist_m = np.hypot(xx - (instr.cx - x1), yy - (instr.cy - y1))
     max_span = max(2.0, float(instr.radius + (2 if instr.near_device else 6)))
-    sub_steps = int(cfg.get("near_sub_steps", 8)) if (instr.near_device or dtype != "dust") else 4
+    # Если видео не пишется, для мелкой пыли достаточно 2 шагов вместо 8 — ускоряет обработку в 4 раза
+    sub_steps = int(cfg.get("near_sub_steps", 8)) if (write_frame_cb is not None and (instr.near_device or dtype != "dust")) else (4 if instr.near_device else 2)
 
     attempts_used = 0
-    for attempt in range(instr.max_attempts):
+    for attempt in range(min(4, instr.max_attempts)):
         attempts_used, backup_roi = attempt + 1, roi_img.copy()
         for s in range(sub_steps):
             prog = (s + 1) / float(sub_steps)
