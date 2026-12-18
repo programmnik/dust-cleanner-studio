@@ -32,7 +32,7 @@ def _seam_and_clean_ok(orig_roi: np.ndarray, cur_roi: np.ndarray, work_mask: np.
     seam_ok = float(np.percentile(np.abs(g_cur[seam > 0]), 90)) <= float(np.percentile(np.abs(g_orig[seam > 0]), 90)) + 2.2
     return clean_ok, seam_ok
 
-def execute_instruction_with_verify(working_img: np.ndarray, instr: TaskInstruction, device_mask: np.ndarray, gamma_val: float, write_frame_cb, pass_label: str, w_cfg: dict | None = None) -> int:
+def execute_instruction_with_verify(working_img: np.ndarray, instr: TaskInstruction, device_mask: np.ndarray, gamma_val: float, write_frame_cb, pass_label: str, w_cfg: dict | None = None, ai_stats: dict | None = None) -> int:
     cfg, (h, w) = (w_cfg or {}), working_img.shape[:2]
     bx1, by1, bx2, by2 = instr.bbox
     dtype = getattr(instr, "defect_type", "dust")
@@ -52,12 +52,9 @@ def execute_instruction_with_verify(working_img: np.ndarray, instr: TaskInstruct
     base_mask = np.zeros((y2 - y1, x2 - x1), dtype=np.uint8)
     base_mask[by1 - y1:by2 - y1, bx1 - x1:bx2 - x1] = instr.local_mask
 
-    # Запретная зона пера: минимум 3 px от контура мыши и провода, чтобы перо никогда не касалось устройства
     dist_to_dev = cv2.distanceTransform(np.where(roi_dev == 0, 255, 0).astype(np.uint8), cv2.DIST_L2, 5)
     no_touch_zone = dist_to_dev <= 18.0
-
-    dil_k = 5 if (instr.near_device and dtype == "color_stain") else (3 if instr.near_device else 13)
-    work_mask = cv2.dilate(base_mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (dil_k, dil_k)))
+    work_mask = cv2.dilate(base_mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5 if instr.near_device else 13, 5 if instr.near_device else 13)))
     work_mask[no_touch_zone] = 0
     if not np.any(work_mask > 0):
         return 0
@@ -71,14 +68,17 @@ def execute_instruction_with_verify(working_img: np.ndarray, instr: TaskInstruct
     max_span = max(2.0, float(instr.radius + (1 if instr.near_device else 6)))
     sub_steps = int(cfg.get("near_sub_steps", 8)) if (write_frame_cb is not None and (instr.near_device or dtype != "dust")) else (4 if instr.near_device else 2)
 
+    critic_on = bool(cfg.get("ai_critic_enabled", True))
+    critic_scope = int(cfg.get("ai_critic_scope", 1))  # 0=только тень, 1=тень+пятна, 2=все объекты
+    need_critic = critic_on and (critic_scope == 2 or (critic_scope == 1 and (instr.near_device or dtype != "dust")) or (critic_scope == 0 and instr.near_device))
+
     attempts_used = 0
     for attempt in range(min(2, instr.max_attempts)):
         attempts_used, backup_roi = attempt + 1, roi_img.copy()
         for s in range(sub_steps):
             prog = (s + 1) / float(sub_steps)
             cur_brush = max(2, min(int(min_d) - 2, int(round(instr.brush_radius * (1.0 - 0.45 * prog)))))
-            raw_f = feather_base + (2 if strict_fb else 0)
-            f_sz = max(3, (min(raw_f, safe_feather_cap) // 2) * 2 + 1)
+            f_sz = max(3, (min(feather_base + (2 if strict_fb else 0), safe_feather_cap) // 2) * 2 + 1)
             step_mask = np.where((work_mask > 0) & (dist_m >= max_span * max(0.0, 1.0 - prog * 1.15)), 255, 0).astype(np.uint8)
             if not np.any(step_mask > 0):
                 step_mask = work_mask.copy()
@@ -93,15 +93,18 @@ def execute_instruction_with_verify(working_img: np.ndarray, instr: TaskInstruct
                 write_frame_cb(adjust_gamma(working_img, gamma_val), pass_label, (instr.cx + int(round(math.cos(ang) * r_cur)), instr.cy + int(round(math.sin(ang) * r_cur)), cur_brush, True))
 
         clean_ok, seam_ok = _seam_and_clean_ok(orig_roi, roi_img, work_mask, target_clean, gamma_val, instr.near_device)
-        if bool(cfg.get("ai_critic_enabled", True)) and (instr.near_device or dtype != "dust"):
-            verdict = request_ai_patch_review(cfg.get("lan_server_url", ""), backup_roi, roi_img, roi_dev)
-            act = verdict.get("action", "accept")
+        if need_critic:
+            v = request_ai_patch_review(cfg.get("lan_server_url", ""), backup_roi, roi_img, roi_dev, float(cfg.get("ai_critic_seam_limit", 32)) / 10.0, float(cfg.get("ai_critic_residue_limit", 45)) / 10.0)
+            act = v.get("action", "accept")
+            if ai_stats is not None:
+                ai_stats[act] = ai_stats.get(act, 0) + 1
+                ai_stats["last_reason"] = v.get("reason", act)
             if act == "rollback":
                 seam_ok = False
             elif act == "retry":
                 clean_ok = False
-                method = int(verdict.get("method", method))
-                donor_r = int(verdict.get("donor_r", donor_r))
+                method, donor_r = int(v.get("method", method)), int(v.get("donor_r", donor_r))
+
         if use_rollback and not seam_ok and instr.near_device and not strict_fb:
             roi_img = working_img[y1:y2, x1:x2] = backup_roi.copy()
             strict_fb = True

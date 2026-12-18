@@ -1,3 +1,5 @@
 singleton TwTokens 1.0 TwTokens.qml
 TwCard 1.0 TwCard.qml
 TwSettingRow 1.0 TwSettingRow.qml
+AiSettingsCards 1.0 AiSettingsCards.qml
+WorkerSettingsCards 1.0 WorkerSettingsCards.qml

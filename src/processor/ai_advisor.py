@@ -13,42 +13,41 @@ def _encode_multipart(fields: dict, files: dict) -> tuple[bytes, str]:
     lines.append(f"--{boundary}--".encode())
     return b"\r\n".join(lines) + b"\r\n", f"multipart/form-data; boundary={boundary}"
 
-def request_ai_detections(server_url: str, img_bgr: np.ndarray, dev_mask: np.ndarray, sens: int = 65) -> list[dict]:
+def request_ai_detections(server_url: str, img_bgr: np.ndarray, dev_mask: np.ndarray, sens: int = 65, min_area: int = 5) -> tuple[list[dict], str]:
     url = server_url.strip().rstrip("/")
     if not url:
-        return []
+        return [], "AI-детектор: URL сервера не задан"
     try:
         _, img_enc = cv2.imencode(".jpg", img_bgr, [cv2.IMWRITE_JPEG_QUALITY, 92])
         _, msk_enc = cv2.imencode(".png", dev_mask)
         body, ctype = _encode_multipart(
-            {"sensitivity": sens},
+            {"sensitivity": sens, "min_area": min_area},
             {"image": ("img.jpg", img_enc.tobytes(), "image/jpeg"), "mask": ("mask.png", msk_enc.tobytes(), "image/png")}
         )
         req = urllib.request.Request(f"{url}/ai_detect", data=body, headers={"Content-Type": ctype}, method="POST")
         with urllib.request.urlopen(req, timeout=15) as resp:
             data = json.loads(resp.read().decode("utf-8"))
-            return data.get("defects", []) if data.get("status") == "ok" else []
-    except Exception:
-        return []
+            if data.get("status") == "ok":
+                items = data.get("defects", [])
+                return items, f"AI-детектор (sens={sens}%): получено {len(items)} целей JSON"
+            return [], f"AI-детектор: ошибка ответа {data}"
+    except Exception as e:
+        return [], f"AI-детектор недоступен: {e}"
 
-def request_ai_patch_review(server_url: str, before_roi: np.ndarray, after_roi: np.ndarray, roi_dev: np.ndarray) -> dict:
+def request_ai_patch_review(server_url: str, before_roi: np.ndarray, after_roi: np.ndarray, roi_dev: np.ndarray, seam_lim: float = 3.2, res_lim: float = 4.5) -> dict:
     url = server_url.strip().rstrip("/")
     if not url:
-        return {"action": "accept"}
+        return {"action": "accept", "reason": "no_url"}
     try:
         _, b_enc = cv2.imencode(".jpg", before_roi, [cv2.IMWRITE_JPEG_QUALITY, 92])
         _, a_enc = cv2.imencode(".jpg", after_roi, [cv2.IMWRITE_JPEG_QUALITY, 92])
         _, m_enc = cv2.imencode(".png", roi_dev)
         body, ctype = _encode_multipart(
-            {},
-            {
-                "before": ("b.jpg", b_enc.tobytes(), "image/jpeg"),
-                "after": ("a.jpg", a_enc.tobytes(), "image/jpeg"),
-                "mask": ("m.png", m_enc.tobytes(), "image/png"),
-            }
+            {"seam_lim": seam_lim, "res_lim": res_lim},
+            {"before": ("b.jpg", b_enc.tobytes(), "image/jpeg"), "after": ("a.jpg", a_enc.tobytes(), "image/jpeg"), "mask": ("m.png", m_enc.tobytes(), "image/png")}
         )
         req = urllib.request.Request(f"{url}/ai_review", data=body, headers={"Content-Type": ctype}, method="POST")
         with urllib.request.urlopen(req, timeout=8) as resp:
             return json.loads(resp.read().decode("utf-8"))
-    except Exception:
-        return {"action": "accept"}
+    except Exception as e:
+        return {"action": "accept", "reason": f"offline({e})"}

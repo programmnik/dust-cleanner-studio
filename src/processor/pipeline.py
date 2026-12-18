@@ -1,13 +1,13 @@
 import gc
 import cv2
 import math
+import numpy as np
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 from .zones import adjust_gamma, segment_three_zones
 from .corners import smudge_corner_triangles
 from .detector import build_cleaning_plan, TaskInstruction
 from .ai_advisor import request_ai_detections
-import numpy as np
 from .healer import execute_instruction_with_verify, draw_brush_cursor
 from .debug_io import save_mask_debug_report, save_worker_log
 
@@ -38,7 +38,7 @@ def process_single_image(task_data: dict) -> dict:
         lan_server_url=task_data.get("lan_server_url", "")
     )
     emit(f"2/6 Маска готова: {mask_audit.get('seg_backend', 'AI')} ({mask_audit.get('device_area_pct', '?')})", 25)
-    d_kw = dict(dust_sens=int(task_data.get("dust_sens", 55)), color_sens=int(task_data.get("color_sens", 68)), shadow_width_px=int(task_data.get("shadow_width_px", 150)), max_shadow_spot=int(task_data.get("max_shadow_spot", 3500)), dust_min_area=int(task_data.get("dust_min_area", 10)), broad_scale_px=int(task_data.get("broad_scale_px", 121)), broad_max_area=int(task_data.get("broad_max_area", 160000)), shadow_sens=int(task_data.get("shadow_sens", 65)), plane_z_min=int(task_data.get("plane_z_min", 145)))
+    d_kw = dict(dust_sens=int(task_data.get("dust_sens", 55)), color_sens=int(task_data.get("color_sens", 68)), shadow_width_px=int(task_data.get("shadow_width_px", 150)), max_shadow_spot=int(task_data.get("max_shadow_spot", 3500)), dust_min_area=int(task_data.get("dust_min_area", 10)), broad_scale_px=int(task_data.get("broad_scale_px", 121)), broad_max_area=int(task_data.get("broad_max_area", 160000)), shadow_sens=int(task_data.get("shadow_sens", 58)), plane_z_min=int(task_data.get("plane_z_min", 155)))
 
     if task_data.get("mask_preview_only", False):
         dbg = dict(mask_audit)
@@ -61,48 +61,50 @@ def process_single_image(task_data: dict) -> dict:
         writer.write(vis)
 
     corners_cleaned = smudge_corner_triangles(working_img, device_mask, gamma_val, write_frame if record_video else None)
-    emit(f"3/6 Углы проверены (сглажено: {corners_cleaned})", 35)
+    emit(f"3/6 Углы проверены (сглажено: {corners_cleaned})", 34)
 
     ai_mode = int(task_data.get("ai_detect_mode", 1))
     current_plan = [] if ai_mode == 2 else build_cleaning_plan(working_img, device_mask, gamma=gamma_val, pass_idx=1, **d_kw)
+    classic_cnt = len(current_plan)
+    ai_log_msg = "отключён"
     if ai_mode in (1, 2):
-        ai_items = request_ai_detections(task_data.get("lan_server_url", ""), working_img, device_mask, int(task_data.get("dust_sens", 55)))
-        emit(f"4.5/6 AI-детектор сервера добавил {len(ai_items)} целей", 48)
+        ai_items, ai_log_msg = request_ai_detections(task_data.get("lan_server_url", ""), working_img, device_mask, int(task_data.get("ai_detect_sens", 65)), int(task_data.get("ai_detect_min_area", 5)))
         for d in ai_items:
             x1, y1, x2, y2 = d["bbox"]
             lm = np.ones((max(1, y2 - y1), max(1, x2 - x1)), dtype=np.uint8) * 255
             current_plan.append(TaskInstruction(d["cx"], d["cy"], d["radius"], max(4, d["radius"] // 2), 0.0, 0.0, False, (x1, y1, x2, y2), lm, float(lm.size), 3.0, d["near_device"], 3, d["defect_type"]))
-    n_col = sum(1 for x in current_plan if x.defect_type == "color_stain")
-    n_gry = sum(1 for x in current_plan if x.defect_type == "gray_stain")
-    emit(f"4/6 Детектор: {len(current_plan)} целей (пыль: {len(current_plan)-n_col-n_gry}, серых: {n_gry}, цветных: {n_col})", 45)
 
+    emit(f"4/6 Детектор: классика={classic_cnt} | {ai_log_msg} | всего={len(current_plan)}", 45)
     max_ops = min(450, max(40, len(current_plan)) * 3)
     curr_x, curr_y, total_cleaned, total_ops, passes_done = w // 2, h // 2, 0, 0, 0
-    w_logs = [f"=== WORKER LOG: {input_path.name} ===", f"initial_plan={len(current_plan)}, max_ops={max_ops}"]
+    ai_stats = {"accept": 0, "retry": 0, "rollback": 0, "last_reason": "-"}
+    w_logs = [f"=== WORKER LOG: {input_path.name} ===", f"classic={classic_cnt}, {ai_log_msg}, max_ops={max_ops}"]
 
     with ThreadPoolExecutor(max_workers=1) as pool:
         for pass_idx in range(1, 3):
             if not current_plan or total_ops >= max_ops: break
             passes_done, n_tot = pass_idx, max(1, len(current_plan))
-            base_p, span_p = (45, 30) if pass_idx == 1 else (75, 17)
+            base_p, span_p = (46, 30) if pass_idx == 1 else (77, 16)
             lbl = f"Pass {pass_idx}/2 (plan: {n_tot})"
             for idx_i, instr in enumerate(current_plan):
                 if total_ops >= max_ops: break
-                if idx_i == 0 or (idx_i + 1) % max(1, n_tot // 4) == 0:
-                    emit(f"5/6 Проход {pass_idx}/2: {idx_i + 1}/{n_tot} ({instr.defect_type}, {'тень' if instr.near_device else 'фон'})", base_p + int((idx_i / n_tot) * span_p))
+                if idx_i == 0 or (idx_i + 1) % max(1, n_tot // 3) == 0:
+                    c_txt = f" | AI-критик: ok={ai_stats['accept']}, retry={ai_stats['retry']}, rollback={ai_stats['rollback']} ({ai_stats['last_reason']})" if (ai_stats["accept"] + ai_stats["retry"] + ai_stats["rollback"]) > 0 else ""
+                    emit(f"5/6 Проход {pass_idx}/2: {idx_i + 1}/{n_tot} ({instr.defect_type}){c_txt}", base_p + int((idx_i / n_tot) * span_p))
                 sx, sy = instr.cx + int(math.cos(instr.entry_angle) * instr.radius * 0.8), instr.cy + int(math.sin(instr.entry_angle) * instr.radius * 0.8)
                 if record_video:
                     for f in range(1, 3):
                         t = f / 2.0
                         write_frame(adjust_gamma(working_img, gamma_val), lbl, (int(curr_x + (sx - curr_x) * t), int(curr_y + (sy - curr_y) * t), instr.brush_radius, False))
-                attempts = execute_instruction_with_verify(working_img, instr, device_mask, gamma_val, write_frame if record_video else None, lbl, w_cfg=task_data)
+                attempts = execute_instruction_with_verify(working_img, instr, device_mask, gamma_val, write_frame if record_video else None, lbl, w_cfg=task_data, ai_stats=ai_stats)
                 total_cleaned += 1; total_ops += max(1, attempts); curr_x, curr_y = instr.cx, instr.cy
-            current_plan = pool.submit(lambda: build_cleaning_plan(working_img.copy(), device_mask, gamma_val, pass_idx + 1, None, None, **d_kw)).result() if (pass_idx < 2 and total_ops < max_ops) else []
+            current_plan = pool.submit(lambda: build_cleaning_plan(working_img.copy(), device_mask, gamma_val, pass_idx + 1, None, None, **d_kw)).result() if (pass_idx < 2 and total_ops < max_ops and ai_mode != 2) else []
             gc.collect()
 
-    emit("6/6 Сохранение готового JPEG" + (" и MP4" if record_video else ""), 95)
+    c_summary = f" | AI-критик: ok={ai_stats['accept']}, retry={ai_stats['retry']}, rollback={ai_stats['rollback']}" if bool(task_data.get("ai_critic_enabled", True)) else ""
+    emit(f"6/6 Сохранение{c_summary}", 95)
     if save_logs:
-        w_logs.append(f"DONE: cleaned={total_cleaned}, passes={passes_done}, ops={total_ops}/{max_ops}")
+        w_logs.append(f"DONE: cleaned={total_cleaned}, passes={passes_done}, ops={total_ops}/{max_ops}{c_summary}")
         save_worker_log(w_logs, output_dir, input_path.stem)
     if writer:
         for _ in range(15): write_frame(working_img)
@@ -111,4 +113,4 @@ def process_single_image(task_data: dict) -> dict:
     cv2.imwrite(str(output_dir / input_path.name), working_img, [cv2.IMWRITE_JPEG_QUALITY, 98])
     del img, working_img, device_mask, shadow_mask, open_bg_mask
     gc.collect()
-    return {"file": input_path.name, "status": "ok", "spots_removed": f"{total_cleaned} пятен (углов: {corners_cleaned}, проходов: {passes_done}, опер: {total_ops}/{max_ops})", "video": record_video}
+    return {"file": input_path.name, "status": "ok", "spots_removed": f"{total_cleaned} пятен (проходов: {passes_done}{c_summary})", "video": record_video}
