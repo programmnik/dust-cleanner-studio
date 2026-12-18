@@ -163,9 +163,9 @@ class SettingsTab(QWidget):
         self.chk_adaptive.setChecked(adaptive)
         self.spin_workers.setValue(int(self.settings.value("workers", 1)))
         self.spin_workers.setEnabled(not adaptive)
-        self.spin_confidence.setValue(int(self.settings.value("bg_confidence", 94)))
+        self.spin_confidence.setValue(int(self.settings.value("bg_confidence", 96) or 96))
         self.spin_gamma.setValue(float(self.settings.value("gamma", 0.40)))
-        self.spin_padding.setValue(int(self.settings.value("padding", 4)))
+        self.spin_padding.setValue(int(self.settings.value("padding", 6) or 6))
 
     def save_settings(self):
         token = self.hf_token_edit.text().strip()

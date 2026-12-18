@@ -61,7 +61,7 @@ def run_local_isnet(img_bgr: np.ndarray, use_pre_enhance: bool = True) -> tuple[
         small_rgb,
         session=get_rembg_session(),
         only_mask=True,
-        post_process_mask=True
+        post_process_mask=False
     )
     if alpha_small.ndim == 3:
         alpha_small = alpha_small[:, :, 0]
