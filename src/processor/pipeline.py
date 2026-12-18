@@ -40,7 +40,8 @@ def process_single_image(task_data: dict) -> dict:
             yellow_overlay[raw_comb > 0] = (0, 255, 255)
             preview_img = cv2.addWeighted(yellow_overlay, 0.45, preview_img, 0.55, 0)
 
-        out_preview = output_dir / f"{input_path.stem}_mask_preview.jpg"
+        rev_tag = "_REVIEW" if mask_audit.get("needs_human_review") else ""
+        out_preview = output_dir / f"{input_path.stem}{rev_tag}_mask_preview.jpg"
         cv2.imwrite(str(out_preview), preview_img, [cv2.IMWRITE_JPEG_QUALITY, 95])
 
         # Записываем детальную телеметрию в текстовый файл
@@ -181,6 +182,6 @@ def process_single_image(task_data: dict) -> dict:
     return {
         "file": input_path.name,
         "status": "ok",
-        "spots_removed": f"{total_cleaned} пятен (углов: {corners_cleaned}, проходов: {passes_done}, опер: {total_operations}/{max_total_operations})",
+        "spots_removed": f"{total_cleaned} пятен (углов: {corners_cleaned}, проходов: {passes_done})" + (" ⚠ ПРОВЕРИТЬ ГРАНИЦУ (БЛИК)" if mask_audit.get("needs_human_review") else ""),
         "video": record_video
     }
