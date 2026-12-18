@@ -7,7 +7,7 @@ def detect_shadow_transition_blobs(
     shadow_width: int, sens_pct: int, color_sens: int = 68
 ) -> tuple[np.ndarray, np.ndarray]:
     # Отступаем на 8 px от провода и корпуса, чтобы не выгрызать естественную контактную тень
-    in_shadow = (device_mask == 0) & (dist_map >= 8.0) & (dist_map <= float(shadow_width))
+    in_shadow = (device_mask == 0) & (dist_map >= 16.0) & (dist_map <= float(shadow_width))
     if not np.any(in_shadow):
         z = np.zeros_like(device_mask)
         return z, z

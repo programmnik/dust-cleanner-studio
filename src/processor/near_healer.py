@@ -2,7 +2,7 @@ import cv2
 import numpy as np
 
 def _neutralize_color_keep_shadow_luma(roi_img: np.ndarray, work_mask: np.ndarray, roi_dev: np.ndarray, donor_r: int) -> np.ndarray:
-    donor_ban = cv2.dilate(roi_dev, np.ones((9, 9), np.uint8))
+    donor_ban = cv2.dilate(roi_dev, np.ones((25, 25), np.uint8))
     halo_skip = cv2.dilate(work_mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7)))
     r_k = max(19, min(27, donor_r * 2 + 5))
     ring = cv2.bitwise_and(cv2.dilate(work_mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (r_k, r_k))), cv2.bitwise_not(halo_skip))
@@ -38,7 +38,7 @@ def build_near_mouse_reference(
         return _neutralize_color_keep_shadow_luma(roi_img, work_mask, roi_dev, donor_r)
 
     # Строгая изоляция края мыши (9x9) и узкое кольцо доноров (7x7), чтобы брать цвет только с той же линии тени
-    donor_ban = cv2.dilate(roi_dev, np.ones((9, 9), np.uint8))
+    donor_ban = cv2.dilate(roi_dev, np.ones((25, 25), np.uint8))
     near_ring = cv2.bitwise_and(cv2.dilate(work_mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))), cv2.bitwise_not(work_mask))
     near_ring = cv2.bitwise_and(near_ring, cv2.bitwise_not(donor_ban))
 

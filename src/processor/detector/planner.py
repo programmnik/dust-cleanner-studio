@@ -31,7 +31,7 @@ def build_cleaning_plan(
 
     c_sh, g_sh = detect_shadow_transition_blobs(L_c, A_c, B_c, device_mask, dist_map, shadow_width_px, shadow_sens, color_sens)
     br_bin = detect_broad_stains(L_c, A_c, B_c, device_mask, dist_map, shadow_width_px, dust_sens, color_sens, broad_scale_px)
-    du_bin = np.where((device_mask == 0) & (dist_map >= 8.0) & (fine_map > dust_th), 255, 0).astype(np.uint8)
+    du_bin = np.where((device_mask == 0) & (dist_map >= 16.0) & (fine_map > dust_th), 255, 0).astype(np.uint8)
 
     combined = cv2.bitwise_or(cv2.bitwise_or(c_sh, br_bin), cv2.bitwise_or(g_sh, du_bin))
     combined[device_mask > 0] = 0
