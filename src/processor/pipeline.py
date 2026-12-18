@@ -71,7 +71,7 @@ def process_single_image(task_data: dict) -> dict:
         ai_items, ai_log_msg = request_ai_detections(task_data.get("lan_server_url", ""), working_img, device_mask, int(task_data.get("ai_detect_sens", 65)), int(task_data.get("ai_detect_min_area", 5)))
         for d in ai_items:
             x1, y1, x2, y2 = d["bbox"]
-            bw, bh = max(3, x2 - x1), max(3, y2 - y1)
+            bw, bh = max(1, x2 - x1), max(1, y2 - y1)
             lm = np.zeros((bh, bw), dtype=np.uint8)
             cv2.ellipse(lm, (bw // 2, bh // 2), (max(1, bw // 2 - 1), max(1, bh // 2 - 1)), 0, 0, 360, 255, -1)
             current_plan.append(TaskInstruction(d["cx"], d["cy"], d["radius"], max(4, d["radius"] // 2), 0.0, 0.0, False, (x1, y1, x2, y2), lm, float(lm.size), 3.0, d["near_device"], 3, d["defect_type"]))
@@ -98,8 +98,11 @@ def process_single_image(task_data: dict) -> dict:
                     for f in range(1, 3):
                         t = f / 2.0
                         write_frame(adjust_gamma(working_img, gamma_val), lbl, (int(curr_x + (sx - curr_x) * t), int(curr_y + (sy - curr_y) * t), instr.brush_radius, False))
-                attempts = execute_instruction_with_verify(working_img, instr, device_mask, gamma_val, write_frame if record_video else None, lbl, w_cfg=task_data, ai_stats=ai_stats)
-                total_cleaned += 1; total_ops += max(1, attempts); curr_x, curr_y = instr.cx, instr.cy
+                try:
+                    attempts = execute_instruction_with_verify(working_img, instr, device_mask, gamma_val, write_frame if record_video else None, lbl, w_cfg=task_data, ai_stats=ai_stats)
+                    total_cleaned += 1; total_ops += max(1, attempts); curr_x, curr_y = instr.cx, instr.cy
+                except Exception as step_err:
+                    w_logs.append(f"WARN step ({instr.cx},{instr.cy}) {instr.defect_type}: {step_err}")
             current_plan = pool.submit(lambda: build_cleaning_plan(working_img.copy(), device_mask, gamma_val, pass_idx + 1, None, None, **d_kw)).result() if (pass_idx < 2 and total_ops < max_ops and ai_mode != 2) else []
             gc.collect()
 
