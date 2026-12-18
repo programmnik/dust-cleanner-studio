@@ -47,7 +47,7 @@ class MainWindow(QMainWindow):
                 "input_path": str(fpath), "output_dir": str(out_dir), "record_video": need_vid,
                 "mask_preview_only": self.work_tab.chk_mask_preview.isChecked(),
                 "save_debug_logs": self.work_tab.chk_save_logs.isChecked(),
-                "gamma": cfg["gamma"], "padding": cfg["padding"], "seg_mode": cfg["seg_mode"],
+                "gamma": cfg["gamma"], "dust_sens": cfg["dust_sens"], "color_sens": cfg["color_sens"], "max_shadow_spot": cfg["max_shadow_spot"], "padding": cfg["padding"], "seg_mode": cfg["seg_mode"],
                 "lan_server_url": cfg["lan_server_url"], "bg_confidence": cfg["bg_confidence"]
             })
 

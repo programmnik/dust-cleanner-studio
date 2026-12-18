@@ -16,7 +16,11 @@ def order_nearest_from_largest(items: list[dict]) -> list[dict]:
         ordered.append(items.pop(nearest))
     return ordered
 
-def compute_lab_anomaly_maps(img: np.ndarray, device_mask: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+def compute_lab_anomaly_maps(img: np.ndarray, device_mask: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """
+    Возвращает (L, A, B, fine_map, color_stain_map, luma_stain_map):
+    разделяет цветовые пятна (жёлтые разводы) и яркостные перепады, чтобы тень не давала огромных кругов.
+    """
     lab = cv2.cvtColor(cv2.GaussianBlur(img, (3, 3), 0), cv2.COLOR_BGR2LAB).astype(np.float32)
     L_raw, A_raw, B_raw = cv2.split(lab)
 
@@ -27,9 +31,9 @@ def compute_lab_anomaly_maps(img: np.ndarray, device_mask: np.ndarray) -> tuple[
     else:
         L = L_raw
 
-    # Усиливаем цветовые каналы A и B (в 3.5 раза), чтобы бледно-жёлтые полосы и пятна выделялись чётко
-    A = A_raw * 3.5
-    B = B_raw * 3.5
+    # Усиливаем цветовые каналы A и B в 4.0 раза для выделения даже бледно-жёлтых полос
+    A = A_raw * 4.0
+    B = B_raw * 4.0
 
     L_u8 = L.astype(np.uint8)
     A_u8 = np.clip(A_raw, 0, 255).astype(np.uint8)
@@ -43,18 +47,15 @@ def compute_lab_anomaly_maps(img: np.ndarray, device_mask: np.ndarray) -> tuple[
     c_fine = np.maximum(
         np.abs(A_raw - cv2.medianBlur(A_u8, 17).astype(np.float32)),
         np.abs(B_raw - cv2.medianBlur(B_u8, 17).astype(np.float32))
-    ) * 3.5
+    ) * 4.0
     fine_map = np.maximum(l_fine, c_fine)
 
-    # Многомасштабное сглаживание (15, 55 и 131 px) только по пикселям фона — захватывает даже широкие жёлтые полосы!
     valid = bg.astype(np.float32)
     v15 = cv2.GaussianBlur(valid, (15, 15), 0) + 1e-5
     v55 = cv2.GaussianBlur(valid, (55, 55), 0) + 1e-5
     v131 = cv2.GaussianBlur(valid, (131, 131), 0) + 1e-5
 
-    l_15 = cv2.GaussianBlur(L * valid, (15, 15), 0) / v15
-    l_55 = cv2.GaussianBlur(L * valid, (55, 55), 0) / v55
-    luma_shift = np.abs(l_15 - l_55)
+    luma_stain_map = np.abs((cv2.GaussianBlur(L * valid, (15, 15), 0) / v15) - (cv2.GaussianBlur(L * valid, (55, 55), 0) / v55))
 
     a_15 = cv2.GaussianBlur(A * valid, (15, 15), 0) / v15
     a_55 = cv2.GaussianBlur(A * valid, (55, 55), 0) / v55
@@ -64,10 +65,8 @@ def compute_lab_anomaly_maps(img: np.ndarray, device_mask: np.ndarray) -> tuple[
     b_55 = cv2.GaussianBlur(B * valid, (55, 55), 0) / v55
     b_131 = cv2.GaussianBlur(B * valid, (131, 131), 0) / v131
 
-    color_shift = np.maximum(
+    color_stain_map = np.maximum(
         np.hypot(a_15 - a_55, b_15 - b_55),
         np.hypot(a_15 - a_131, b_15 - b_131)
     )
-    stain_map = np.maximum(luma_shift, color_shift * 1.45)
-
-    return L, A, B, fine_map, stain_map
+    return L, A, B, fine_map, color_stain_map, luma_stain_map

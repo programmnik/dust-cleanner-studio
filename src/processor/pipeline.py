@@ -29,7 +29,8 @@ def process_single_image(task_data: dict) -> dict:
 
     if task_data.get("mask_preview_only", False):
         dbg = dict(mask_audit)
-        plan = build_cleaning_plan(img, device_mask, gamma=gamma_val, pass_idx=1, debug_stats=dbg)
+        d_kw = dict(dust_sens=int(task_data.get("dust_sens", 65)), color_sens=int(task_data.get("color_sens", 75)), max_shadow_spot=int(task_data.get("max_shadow_spot", 2500)))
+        plan = build_cleaning_plan(img, device_mask, gamma=gamma_val, pass_idx=1, debug_stats=dbg, **d_kw)
         save_mask_debug_report(img, device_mask, plan, dbg, output_dir, input_path.stem)
         gc.collect()
         return {"file": input_path.name, "status": "ok", "spots_removed": f"Лог: {input_path.stem}_debug.txt | Найдено: {len(plan)}", "video": False}
@@ -50,7 +51,8 @@ def process_single_image(task_data: dict) -> dict:
         writer.write(vis)
 
     corners_cleaned = smudge_corner_triangles(working_img, device_mask, gamma_val, write_frame if record_video else None)
-    current_plan = build_cleaning_plan(working_img, device_mask, gamma=gamma_val, pass_idx=1)
+    d_kw = dict(dust_sens=int(task_data.get("dust_sens", 65)), color_sens=int(task_data.get("color_sens", 75)), max_shadow_spot=int(task_data.get("max_shadow_spot", 2500)))
+    current_plan = build_cleaning_plan(working_img, device_mask, gamma=gamma_val, pass_idx=1, **d_kw)
     max_ops = max(30, len(current_plan)) * 5
     curr_x, curr_y, total_cleaned, total_ops, passes_done = w // 2, h // 2, 0, 0, 0
     w_logs = [f"=== WORKER LOG: {input_path.name} ===", f"initial_plan={len(current_plan)}, max_ops={max_ops}"]
@@ -76,7 +78,7 @@ def process_single_image(task_data: dict) -> dict:
                 total_cleaned += 1
                 total_ops += max(1, attempts)
                 curr_x, curr_y = instr.cx, instr.cy
-            current_plan = pool.submit(build_cleaning_plan, working_img.copy(), device_mask, gamma_val, pass_idx + 1, None).result() if (pass_idx < 4 and total_ops < max_ops) else []
+            current_plan = pool.submit(lambda: build_cleaning_plan(working_img.copy(), device_mask, gamma_val, pass_idx + 1, None, None, **d_kw)).result() if (pass_idx < 4 and total_ops < max_ops) else []
             gc.collect()
 
     if save_logs:

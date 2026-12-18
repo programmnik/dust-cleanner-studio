@@ -5,7 +5,8 @@ def score_candidate_against_shadow_plane(
     local_A: np.ndarray,
     local_B: np.ndarray,
     core_mask: np.ndarray,
-    ring_mask: np.ndarray
+    ring_mask: np.ndarray,
+    min_z_thresh: float = 1.45
 ) -> tuple[bool, float]:
     ry, rx = np.where(ring_mask > 0)
     cy, cx = np.where(core_mask > 0)
@@ -30,4 +31,4 @@ def score_candidate_against_shadow_plane(
         if z_score > max_z:
             max_z = z_score
 
-    return (max_z >= 1.55), max_z
+    return (max_z >= min_z_thresh), max_z
