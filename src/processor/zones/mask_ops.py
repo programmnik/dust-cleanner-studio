@@ -9,14 +9,42 @@ def adjust_gamma(image: np.ndarray, gamma: float = 0.40) -> np.ndarray:
     table = np.array([((i / 255.0) ** inv_gamma) * 255 for i in np.arange(0, 256)]).astype("uint8")
     return cv2.LUT(image, table)
 
+def _universal_edge_safety_expand(img: np.ndarray, mask: np.ndarray) -> np.ndarray:
+    """
+    Универсальная доводка края для белых и чёрных мышей:
+    в узкой полосе 12 px снаружи маски ищет резкие физические ступеньки (Sobel градиент
+    по яркости и цвету в LAB), чтобы накрыть бликующие скосы белых и чёрных корпусов.
+    """
+    lab = cv2.cvtColor(cv2.GaussianBlur(img, (3, 3), 0), cv2.COLOR_BGR2LAB).astype(np.float32)
+    L, A, B = cv2.split(lab)
+
+    grad_L = np.hypot(cv2.Sobel(L, cv2.CV_32F, 1, 0, ksize=3), cv2.Sobel(L, cv2.CV_32F, 0, 1, ksize=3))
+    grad_C = np.hypot(cv2.Sobel(A, cv2.CV_32F, 1, 0, ksize=3), cv2.Sobel(B, cv2.CV_32F, 0, 1, ksize=3))
+
+    probe = (cv2.dilate(mask, np.ones((25, 25), np.uint8)) > 0) & (mask == 0)
+    # Резкая грань корпуса (работает и на белом пластике, и на чёрном)
+    strong_rim = probe & ((grad_L > 14.0) | (grad_C > 6.5))
+    rim_u8 = np.where(strong_rim, 255, 0).astype(np.uint8)
+
+    num_l, lbls, stats, _ = cv2.connectedComponentsWithStats(rim_u8, connectivity=8)
+    if num_l > 1:
+        areas = stats[1:, cv2.CC_STAT_AREA]
+        valid = np.zeros(num_l, dtype=np.uint8)
+        valid[1:] = np.where(areas >= 35, 255, 0)
+        rim_clean = valid[lbls]
+        if np.any(rim_clean > 0):
+            merged = cv2.bitwise_or(mask, rim_clean)
+            mask = cv2.morphologyEx(merged, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (19, 19)))
+    return mask
+
 def segment_three_zones(
     img: np.ndarray,
-    device_padding: int = 4,
+    device_padding: int = 6,
     audit_info: dict | None = None,
     seg_mode: int = 0,
     hf_token: str = "",
     hf_model: str = "ZhengPeng7/BiRefNet_demo",
-    bg_confidence: int = 94
+    bg_confidence: int = 96
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     h, w = img.shape[:2]
     alpha_full = None
@@ -36,11 +64,10 @@ def segment_three_zones(
                 source_label = f"Local fallback ({str(e)[:55]})"
 
     if alpha_full is None:
-        alpha_full, local_tag = run_local_isnet(img, use_pre_enhance=True)
+        alpha_full, local_tag = run_local_isnet(img, use_pre_enhance=False)
         source_label = local_tag if not source_label else f"{local_tag} [{source_label}]"
 
-    # Переводим уверенность "это НЕ мышь" (50..99%) в порог альфа-канала (127..3):
-    # при 94% -> alpha >= 15: любой намёк на скос, блик или белый корпус накрывается маской!
+    # Гарантируем консервативный порог (по умолчанию 96% -> alpha >= 10)
     conf_clamped = max(50, min(99, int(bg_confidence)))
     alpha_thresh = max(3, int(round(255.0 * (1.0 - conf_clamped / 100.0))))
 
@@ -62,7 +89,10 @@ def segment_three_zones(
     interior_holes = np.where(inv_dev == 255, 255, 0).astype(np.uint8)
     clean_dev = cv2.bitwise_or(clean_dev, interior_holes)
 
-    pad = max(1, min(int(device_padding), 20))
+    # Универсальная доводка края по градиенту LAB (защита белых и чёрных скосов)
+    clean_dev = _universal_edge_safety_expand(img, clean_dev)
+
+    pad = max(3, min(int(device_padding), 25))
     device_mask = cv2.dilate(clean_dev, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (pad * 2 + 1, pad * 2 + 1)))
 
     if audit_info is not None:
