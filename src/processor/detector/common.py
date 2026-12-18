@@ -1,7 +1,6 @@
 import cv2
 import numpy as np
 import math
-from ..zones import adjust_gamma
 
 def order_nearest_from_largest(items: list[dict]) -> list[dict]:
     if not items:
@@ -17,49 +16,58 @@ def order_nearest_from_largest(items: list[dict]) -> list[dict]:
         ordered.append(items.pop(nearest))
     return ordered
 
-def is_enclosed_blob(local_L: np.ndarray, core_mask: np.ndarray, ring_mask: np.ndarray) -> bool:
-    ys, xs = np.where(core_mask > 0)
-    if len(xs) == 0:
-        return False
-    cy, cx = float(np.mean(ys)), float(np.mean(xs))
-    obj_mean = float(np.mean(local_L[core_mask > 0]))
+def compute_lab_anomaly_maps(img: np.ndarray, device_mask: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    lab = cv2.cvtColor(cv2.GaussianBlur(img, (3, 3), 0), cv2.COLOR_BGR2LAB).astype(np.float32)
+    L_raw, A_raw, B_raw = cv2.split(lab)
 
-    ry, rx = np.where(ring_mask > 0)
-    if len(rx) < 12:
-        return False
-    r_vals = local_L[ry, rx]
-
-    sectors = [
-        r_vals[ry < cy - 1],
-        r_vals[ry > cy + 1],
-        r_vals[rx < cx - 1],
-        r_vals[rx > cx + 1],
-    ]
-    valid_sectors = [float(np.median(s)) for s in sectors if len(s) >= 2]
-    if len(valid_sectors) < 3:
-        return False
-
-    diffs = [s_val - obj_mean for s_val in valid_sectors]
-    same_sign_count = max(sum(1 for d in diffs if d > 0.55), sum(1 for d in diffs if d < -0.55))
-    return same_sign_count >= 3
-
-def get_adaptive_L(img: np.ndarray, device_mask: np.ndarray, gamma: float) -> np.ndarray:
-    """
-    Чистое линейное растяжение диапазона фона в канале L (без CLAHE, который
-    раздувает зерно матрицы на пустом фоне при пакетной обработке).
-    """
-    lab = cv2.cvtColor(img, cv2.COLOR_BGR2LAB)
-    L_raw = lab[:, :, 0].astype(np.float32)
-
-    bg_mask = (device_mask == 0)
-    if np.any(bg_mask):
-        bg_pixels = L_raw[bg_mask]
-        p2 = float(np.percentile(bg_pixels, 2))
-        p98 = float(np.percentile(bg_pixels, 98))
-        span = max(20.0, p98 - p2)
-        stretched = np.clip((L_raw - p2) * (255.0 / span), 0, 255)
+    bg = (device_mask == 0)
+    if np.any(bg):
+        p2, p98 = float(np.percentile(L_raw[bg], 2)), float(np.percentile(L_raw[bg], 98))
+        L = np.clip((L_raw - p2) * (255.0 / max(18.0, p98 - p2)), 0, 255)
     else:
-        stretched = L_raw
+        L = L_raw
 
-    # Лёгкое сглаживание 3x3 убирает однопиксельное зерно матрицы, сохраняя все реальные соринки
-    return cv2.GaussianBlur(stretched, (3, 3), 0)
+    # Усиливаем цветовые каналы A и B (в 3.5 раза), чтобы бледно-жёлтые полосы и пятна выделялись чётко
+    A = A_raw * 3.5
+    B = B_raw * 3.5
+
+    L_u8 = L.astype(np.uint8)
+    A_u8 = np.clip(A_raw, 0, 255).astype(np.uint8)
+    B_u8 = np.clip(B_raw, 0, 255).astype(np.uint8)
+
+    k_micro = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
+    l_fine = np.maximum(
+        np.abs(L - cv2.medianBlur(L_u8, 15).astype(np.float32)),
+        cv2.add(cv2.morphologyEx(L_u8, cv2.MORPH_BLACKHAT, k_micro), cv2.morphologyEx(L_u8, cv2.MORPH_TOPHAT, k_micro)).astype(np.float32)
+    )
+    c_fine = np.maximum(
+        np.abs(A_raw - cv2.medianBlur(A_u8, 17).astype(np.float32)),
+        np.abs(B_raw - cv2.medianBlur(B_u8, 17).astype(np.float32))
+    ) * 3.5
+    fine_map = np.maximum(l_fine, c_fine)
+
+    # Многомасштабное сглаживание (15, 55 и 131 px) только по пикселям фона — захватывает даже широкие жёлтые полосы!
+    valid = bg.astype(np.float32)
+    v15 = cv2.GaussianBlur(valid, (15, 15), 0) + 1e-5
+    v55 = cv2.GaussianBlur(valid, (55, 55), 0) + 1e-5
+    v131 = cv2.GaussianBlur(valid, (131, 131), 0) + 1e-5
+
+    l_15 = cv2.GaussianBlur(L * valid, (15, 15), 0) / v15
+    l_55 = cv2.GaussianBlur(L * valid, (55, 55), 0) / v55
+    luma_shift = np.abs(l_15 - l_55)
+
+    a_15 = cv2.GaussianBlur(A * valid, (15, 15), 0) / v15
+    a_55 = cv2.GaussianBlur(A * valid, (55, 55), 0) / v55
+    a_131 = cv2.GaussianBlur(A * valid, (131, 131), 0) / v131
+
+    b_15 = cv2.GaussianBlur(B * valid, (15, 15), 0) / v15
+    b_55 = cv2.GaussianBlur(B * valid, (55, 55), 0) / v55
+    b_131 = cv2.GaussianBlur(B * valid, (131, 131), 0) / v131
+
+    color_shift = np.maximum(
+        np.hypot(a_15 - a_55, b_15 - b_55),
+        np.hypot(a_15 - a_131, b_15 - b_131)
+    )
+    stain_map = np.maximum(luma_shift, color_shift * 1.45)
+
+    return L, A, B, fine_map, stain_map
