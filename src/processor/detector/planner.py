@@ -1,11 +1,11 @@
 import cv2
 import numpy as np
-import math
 from dataclasses import dataclass
 from .common import order_nearest_from_largest, compute_lab_anomaly_maps
 from .shadow_detector import detect_shadow_transition_blobs
 from .blob_detector import detect_broad_stains
 from .filters import check_topological_enclosure_and_contrast
+from .geometry import build_spot_geometry
 
 @dataclass
 class TaskInstruction:
@@ -28,11 +28,11 @@ def build_cleaning_plan(
     l_noise = max(1.2, float(np.median(fine_map[far]) * 1.4826)) if np.any(far) else 1.5
     dust_th = max(4.2, l_noise * 2.85 * d_sc) * (1.0 if pass_idx == 1 else 0.88)
 
-    shadow_bin = detect_shadow_transition_blobs(L_c, A_c, B_c, device_mask, dist_map, shadow_width_px, shadow_sens)
-    broad_bin = detect_broad_stains(L_c, A_c, B_c, device_mask, dist_map, shadow_width_px, dust_sens, color_sens, broad_scale_px)
-    dust_bin = np.where((device_mask == 0) & (fine_map > dust_th), 255, 0).astype(np.uint8)
+    sh_bin = detect_shadow_transition_blobs(L_c, A_c, B_c, device_mask, dist_map, shadow_width_px, shadow_sens)
+    br_bin = detect_broad_stains(L_c, A_c, B_c, device_mask, dist_map, shadow_width_px, dust_sens, color_sens, broad_scale_px)
+    du_bin = np.where((device_mask == 0) & (fine_map > dust_th), 255, 0).astype(np.uint8)
 
-    combined = cv2.bitwise_or(shadow_bin, cv2.bitwise_or(broad_bin, dust_bin))
+    combined = cv2.bitwise_or(sh_bin, cv2.bitwise_or(br_bin, du_bin))
     combined[device_mask > 0] = 0
     if visited_mask is not None:
         combined[visited_mask > 0] = 0
@@ -42,12 +42,9 @@ def build_cleaning_plan(
     if num_l > 1:
         areas = stats[1:, cv2.CC_STAT_AREA]
         idx = np.where((areas >= float(dust_min_area)) & (areas <= float(broad_max_area)))[0] + 1
-        if len(idx) > 2000:
-            idx = idx[np.argsort(areas[idx - 1])[::-1][:2000]]
-        valid_lbls = idx.tolist()
+        valid_lbls = (idx[np.argsort(areas[idx - 1])[::-1][:2000]] if len(idx) > 2000 else idx).tolist()
 
-    raw_items = []
-    min_z = max(1.05, float(plane_z_min) / 100.0)
+    raw_items, min_z = [], max(1.05, float(plane_z_min) / 100.0)
     for lbl in valid_lbls:
         area = float(stats[lbl, cv2.CC_STAT_AREA])
         x, y, bw, bh = int(stats[lbl, 0]), int(stats[lbl, 1]), int(stats[lbl, 2]), int(stats[lbl, 3])
@@ -64,26 +61,14 @@ def build_cleaning_plan(
         core = np.where(labels[by1:by2, bx1:bx2] == lbl, 255, 0).astype(np.uint8)
         ldev = device_mask[by1:by2, bx1:bx2]
 
-        passed, z_sc, solid_core = check_topological_enclosure_and_contrast(
-            L[by1:by2, bx1:bx2], A[by1:by2, bx1:bx2], B[by1:by2, bx1:bx2], core, ldev, ring_sz, min_z
-        )
+        passed, z_sc, solid_core = check_topological_enclosure_and_contrast(L[by1:by2, bx1:bx2], A[by1:by2, bx1:bx2], B[by1:by2, bx1:bx2], core, ldev, ring_sz, min_z)
         if not passed:
             continue
 
-        cnts, _ = cv2.findContours(solid_core, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-        (rw, rh), ang = (cv2.minAreaRect(cnts[0])[1], cv2.minAreaRect(cnts[0])[2]) if cnts else ((1.0, 1.0), 0.0)
-        short_s, long_s = max(1.0, min(rw, rh)), max(rw, rh)
-        is_elong = (long_s / short_s) >= 2.2
-        axis_ang = math.radians(ang + (90.0 if rw < rh else 0.0))
-        l_mask = cv2.dilate(solid_core, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3 if near_dev else 9, 3 if near_dev else 9)))
-        l_mask[ldev > 0] = 0
-        if not np.any(l_mask > 0):
+        geom = build_spot_geometry(solid_core, ldev, ix, iy, bx1, by1, near_dev)
+        if geom is None:
             continue
-
-        dys, dxs = np.where(ldev > 0)
-        e_ang = math.atan2((iy - by1) - float(np.mean(dys)), (ix - bx1) - float(np.mean(dxs))) if len(dxs) > 0 else (axis_ang + 1.57 if is_elong else 0.0)
-        spot_r = max(int(math.ceil(max(long_s * 0.5, 2.0))) + 2, 3)
-        brush_r = max(2, min(9 if near_dev else 22, max(2, int(short_s * 0.6)) if is_elong else int(spot_r * 0.45)))
+        l_mask, spot_r, brush_r, e_ang, axis_ang, is_elong = geom
         raw_items.append({"cx": ix, "cy": iy, "radius": spot_r, "brush_radius": brush_r, "entry_angle": e_ang, "axis_angle": axis_ang, "is_elongated": is_elong, "bbox": (bx1, by1, bx2, by2), "local_mask": l_mask, "area": float(np.sum(solid_core > 0)), "contrast": z_sc, "near_device": near_dev, "max_attempts": 5 if (near_dev or area >= 40) else 3})
 
     if debug_stats is not None:
