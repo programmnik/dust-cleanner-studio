@@ -28,66 +28,106 @@ def adjust_gamma(image: np.ndarray, gamma: float = 0.40) -> np.ndarray:
     table = np.array([((i / 255.0) ** inv_gamma) * 255 for i in np.arange(0, 256)]).astype("uint8")
     return cv2.LUT(image, table)
 
-def _call_cloud_segmentation(img_bgr: np.ndarray, token: str, model_id: str) -> tuple[np.ndarray, str]:
+def _extract_alpha_from_gradio_result(result) -> np.ndarray | None:
+    candidates = []
+    if isinstance(result, (list, tuple)):
+        # В ImageSlider второй элемент обычно обработанное изображение с прозрачностью
+        candidates.extend(reversed(result))
+    elif isinstance(result, dict):
+        candidates.extend(result.values())
+    else:
+        candidates.append(result)
+
+    for item in candidates:
+        path_str = item.get("path") if isinstance(item, dict) else str(item)
+        if not path_str or not os.path.exists(path_str):
+            continue
+        decoded = cv2.imread(path_str, cv2.IMREAD_UNCHANGED)
+        if decoded is None:
+            continue
+        if decoded.ndim == 3 and decoded.shape[2] == 4:
+            return decoded[:, :, 3]
+        if decoded.ndim == 3:
+            # Если вернулась чёрно-белая маска в RGB
+            gray = cv2.cvtColor(decoded, cv2.COLOR_BGR2GRAY)
+            if np.std(decoded[:, :, 0].astype(float) - decoded[:, :, 2].astype(float)) < 2.0:
+                return gray
+        elif decoded.ndim == 2:
+            return decoded
+    return None
+
+def _call_cloud_segmentation(img_bgr: np.ndarray, token: str, preferred_id: str) -> tuple[np.ndarray, str]:
     """
-    Вызывает облачную сегментацию с передачей HF_TOKEN:
-    1) Пробует официальный InferenceClient (для моделей с активным провайдером, например briaai/RMBG-2.0)
-    2) Если модель хостится на HF Spaces (ZhengPeng7/BiRefNet) — вызывает Space через gradio_client с токеном.
+    Автоматически находит запущенный (RUNNING) облачный Space с BiRefNet или RMBG-2.0
+    на Hugging Face, подключается к нему с вашим токеном и получает точную маску.
     """
+    from huggingface_hub import HfApi
+    from gradio_client import Client, handle_file
+
     h, w = img_bgr.shape[:2]
-    scale = min(1.0, 1536.0 / max(w, h))
+    scale = min(1.0, 1440.0 / max(w, h))
     sw, sh = int(w * scale), int(h * scale)
     send_img = cv2.resize(img_bgr, (sw, sh), interpolation=cv2.INTER_AREA)
 
+    api = HfApi(token=token)
+    candidate_spaces = []
+
+    # Сначала добавляем известные официальные пространства и выбор пользователя
+    for fixed in [preferred_id, "ZhengPeng7/BiRefNet_demo", "briaai/BRIA-RMBG-2.0", "not-lain/background-removal"]:
+        if fixed and "/" in fixed and fixed not in candidate_spaces:
+            candidate_spaces.append(fixed)
+
+    # Динамически добираем топ запущенных пространств по запросу birefnet и rmbg
+    for query in ("birefnet", "rmbg"):
+        try:
+            for sp in api.list_spaces(search=query, sort="likes", direction=-1, limit=6):
+                runtime = getattr(sp, "runtime", None)
+                stage = getattr(runtime, "stage", "") if runtime else ""
+                if stage == "RUNNING" and sp.id not in candidate_spaces:
+                    candidate_spaces.append(sp.id)
+        except Exception:
+            pass
+
+    last_err = "Нет доступных запущенных Spaces"
     with tempfile.TemporaryDirectory() as tmpdir:
         in_path = Path(tmpdir) / "input.jpg"
         cv2.imwrite(str(in_path), send_img, [cv2.IMWRITE_JPEG_QUALITY, 94])
 
-        # Попытка 1: Официальный InferenceClient (если выбрана модель из Inference Providers)
-        if "birefnet" not in model_id.lower():
+        for space_id in candidate_spaces[:6]:
             try:
-                from huggingface_hub import InferenceClient
-                client = InferenceClient(token=token)
-                segments = client.image_segmentation(str(in_path), model=model_id)
-                if segments:
-                    # Собираем маски всех объектов переднего плана (исключая 'background')
-                    acc_mask = np.zeros((sh, sw), dtype=np.uint8)
-                    for seg in segments:
-                        lbl = str(getattr(seg, "label", "")).lower()
-                        if lbl not in ("background", "bg", "wall", "floor"):
-                            pil_m = getattr(seg, "mask", None)
-                            if pil_m is not None:
-                                m_arr = np.array(pil_m.convert("L"))
-                                acc_mask = np.maximum(acc_mask, m_arr)
-                    if np.any(acc_mask > 0):
-                        return cv2.resize(acc_mask, (w, h), interpolation=cv2.INTER_LINEAR), f"HF Inference ({model_id})"
-            except Exception:
-                pass
+                client = Client(space_id, token=token, verbose=False)
+                info = client.view_api(return_format="dict")
+                endpoints = list(info.get("named_endpoints", {}).keys())
+                if not endpoints:
+                    continue
 
-        # Попытка 2: Облачный Space ZhengPeng7/BiRefNet с авторизацией по токену (решает 401 и 400)
-        from gradio_client import Client, handle_file
-        space_id = model_id if "/" in model_id else "ZhengPeng7/BiRefNet"
-        g_client = Client(space_id, token=token, verbose=False)
-        result = g_client.predict(
-            images=handle_file(str(in_path)),
-            resolution="1024x1024",
-            weights_file="General",
-            api_name="/image"
-        )
+                # Выбираем первый подходящий эндпоинт для обработки изображения
+                target_ep = endpoints[0]
+                for ep in endpoints:
+                    if any(k in ep.lower() for k in ("image", "predict", "run", "segment", "remove")):
+                        target_ep = ep
+                        break
 
-        cutout_path = result[1] if isinstance(result, (list, tuple)) else result
-        decoded = cv2.imread(str(cutout_path), cv2.IMREAD_UNCHANGED)
-        if decoded is None:
-            raise RuntimeError("Cloud Space не вернул файл маски")
+                ep_params = info["named_endpoints"][target_ep].get("parameters", [])
+                kwargs = {}
+                for p in ep_params:
+                    pname = p.get("parameter_name") or p.get("label")
+                    p_type = str(p.get("python_type", {}).get("type", ""))
+                    if "filepath" in p_type or "Image" in str(p.get("component", "")):
+                        kwargs[pname] = handle_file(str(in_path))
+                    elif p.get("parameter_has_default"):
+                        kwargs[pname] = p.get("parameter_default")
 
-        if decoded.ndim == 3 and decoded.shape[2] == 4:
-            alpha_small = decoded[:, :, 3]
-        elif decoded.ndim == 3:
-            alpha_small = cv2.cvtColor(decoded, cv2.COLOR_BGR2GRAY)
-        else:
-            alpha_small = decoded
+                res = client.predict(**kwargs, api_name=target_ep)
+                alpha_small = _extract_alpha_from_gradio_result(res)
+                if alpha_small is not None and np.any(alpha_small > 0):
+                    alpha_full = cv2.resize(alpha_small, (w, h), interpolation=cv2.INTER_LINEAR)
+                    return alpha_full, f"Cloud Space ({space_id})"
+            except Exception as e:
+                last_err = f"{space_id}: {str(e)[:50]}"
+                continue
 
-        return cv2.resize(alpha_small, (w, h), interpolation=cv2.INTER_LINEAR), f"Cloud Space ({space_id})"
+    raise RuntimeError(last_err)
 
 def _run_local_isnet(img_bgr: np.ndarray) -> np.ndarray:
     from rembg import remove
@@ -114,7 +154,7 @@ def segment_three_zones(
     audit_info: dict | None = None,
     seg_mode: int = 0,
     hf_token: str = "",
-    hf_model: str = "ZhengPeng7/BiRefNet"
+    hf_model: str = "ZhengPeng7/BiRefNet_demo"
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     h, w = img.shape[:2]
     alpha_full = None
