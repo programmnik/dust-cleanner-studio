@@ -66,7 +66,7 @@ class MainWindow(QMainWindow):
             tasks.append({
                 "input_path": str(fpath),
                 "output_dir": str(out_dir),
-                "record_video": need_video, "mask_preview_only": self.work_tab.chk_mask_preview.isChecked(),
+                "record_video": need_video, "mask_preview_only": self.work_tab.chk_mask_preview.isChecked(), "save_debug_logs": self.work_tab.chk_save_logs.isChecked(),
                 "gamma": cfg["gamma"],
                 "padding": cfg["padding"], "seg_mode": cfg["seg_mode"], "lan_server_url": cfg["lan_server_url"], "bg_confidence": cfg["bg_confidence"],
             })

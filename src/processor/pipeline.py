@@ -1,7 +1,6 @@
 import gc
 import cv2
 import math
-import random
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 from .zones import adjust_gamma, segment_three_zones, render_mask_preview
@@ -28,6 +27,7 @@ def process_single_image(task_data: dict) -> dict:
     cv2.ocl.setUseOpenCL(False)
     input_path, output_dir = Path(task_data["input_path"]), Path(task_data["output_dir"])
     record_video, gamma_val = task_data["record_video"], float(task_data.get("gamma", 0.40))
+    save_logs = bool(task_data.get("save_debug_logs", False))
     img = cv2.imread(str(input_path))
     if img is None:
         return {"file": input_path.name, "status": "error", "msg": "Не удалось открыть файл"}
@@ -64,7 +64,6 @@ def process_single_image(task_data: dict) -> dict:
 
     corners_cleaned = smudge_corner_triangles(working_img, device_mask, gamma_val, write_frame if record_video else None)
     current_plan = build_cleaning_plan(working_img, device_mask, gamma=gamma_val, pass_idx=1)
-    # Даём щедрый запас операций (x5 от начального плана), чтобы воркер никогда не бросал работу на полпути
     max_ops = max(30, len(current_plan)) * 5
     curr_x, curr_y, total_cleaned, total_ops, passes_done = w // 2, h // 2, 0, 0, 0
     w_logs = [f"=== WORKER LOG: {input_path.name} ===", f"initial_plan={len(current_plan)}, max_ops={max_ops}"]
@@ -75,10 +74,12 @@ def process_single_image(task_data: dict) -> dict:
                 break
             passes_done = pass_idx
             lbl = f"Pass {pass_idx}/4 (plan: {len(current_plan)}, limit: {max_ops})"
-            w_logs.append(f"Pass {pass_idx}: targets={len(current_plan)}, ops_before={total_ops}")
+            if save_logs:
+                w_logs.append(f"Pass {pass_idx}: targets={len(current_plan)}, ops_before={total_ops}")
             for instr in current_plan:
                 if total_ops >= max_ops:
-                    w_logs.append(f"  STOPPED BY max_ops={max_ops} at ({instr.cx}, {instr.cy})")
+                    if save_logs:
+                        w_logs.append(f"  STOPPED BY max_ops={max_ops} at ({instr.cx}, {instr.cy})")
                     break
                 sx = instr.cx + int(math.cos(instr.entry_angle) * instr.radius * 0.8)
                 sy = instr.cy + int(math.sin(instr.entry_angle) * instr.radius * 0.8)
@@ -97,8 +98,9 @@ def process_single_image(task_data: dict) -> dict:
                 current_plan = []
             gc.collect()
 
-    w_logs.append(f"DONE: cleaned={total_cleaned}, passes={passes_done}, ops={total_ops}/{max_ops}")
-    (output_dir / f"{input_path.stem}_worker_log.txt").write_text("\n".join(w_logs), encoding="utf-8")
+    if save_logs:
+        w_logs.append(f"DONE: cleaned={total_cleaned}, passes={passes_done}, ops={total_ops}/{max_ops}")
+        (output_dir / f"{input_path.stem}_worker_log.txt").write_text("\n".join(w_logs), encoding="utf-8")
 
     if writer:
         for _ in range(20):
