@@ -87,7 +87,7 @@ class SettingsTab(QWidget):
         c = load_app_config()
         for w, k in self._field_map():
             if hasattr(w, "currentIndex"): c[k] = w.currentIndex()
-            elif hasattr(w, "text"): c[k] = normalize_url(w.text())
+            elif w is self.ed_url: c[k] = normalize_url(w.text())
             elif hasattr(w, "isChecked"): c[k] = w.isChecked()
             else: c[k] = w.value()
         return c

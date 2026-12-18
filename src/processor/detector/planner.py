@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from .common import order_nearest_from_largest, compute_lab_anomaly_maps
 from .shadow_detector import detect_shadow_transition_blobs
 from .blob_detector import detect_broad_stains
-from .filters import score_candidate_against_shadow_plane
+from .filters import check_topological_enclosure_and_contrast
 
 @dataclass
 class TaskInstruction:
@@ -63,19 +63,19 @@ def build_cleaning_plan(
         bx1, by1, bx2, by2 = max(0, x - pad), max(0, y - pad), min(w, x + bw + pad), min(h, y + bh + pad)
         core = np.where(labels[by1:by2, bx1:bx2] == lbl, 255, 0).astype(np.uint8)
         ldev = device_mask[by1:by2, bx1:bx2]
-        ring = cv2.bitwise_and(cv2.dilate(core, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (ring_sz, ring_sz))), cv2.bitwise_not(core))
-        ring = cv2.bitwise_and(ring, cv2.bitwise_not(ldev))
 
-        passed, z_sc = score_candidate_against_shadow_plane(L[by1:by2, bx1:bx2], A[by1:by2, bx1:bx2], B[by1:by2, bx1:bx2], core, ring, min_z)
+        passed, z_sc, solid_core = check_topological_enclosure_and_contrast(
+            L[by1:by2, bx1:bx2], A[by1:by2, bx1:bx2], B[by1:by2, bx1:bx2], core, ldev, ring_sz, min_z
+        )
         if not passed:
             continue
 
-        cnts, _ = cv2.findContours(core, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        cnts, _ = cv2.findContours(solid_core, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         (rw, rh), ang = (cv2.minAreaRect(cnts[0])[1], cv2.minAreaRect(cnts[0])[2]) if cnts else ((1.0, 1.0), 0.0)
         short_s, long_s = max(1.0, min(rw, rh)), max(rw, rh)
         is_elong = (long_s / short_s) >= 2.2
         axis_ang = math.radians(ang + (90.0 if rw < rh else 0.0))
-        l_mask = cv2.dilate(core, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3 if near_dev else 9, 3 if near_dev else 9)))
+        l_mask = cv2.dilate(solid_core, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3 if near_dev else 9, 3 if near_dev else 9)))
         l_mask[ldev > 0] = 0
         if not np.any(l_mask > 0):
             continue
@@ -84,7 +84,7 @@ def build_cleaning_plan(
         e_ang = math.atan2((iy - by1) - float(np.mean(dys)), (ix - bx1) - float(np.mean(dxs))) if len(dxs) > 0 else (axis_ang + 1.57 if is_elong else 0.0)
         spot_r = max(int(math.ceil(max(long_s * 0.5, 2.0))) + 2, 3)
         brush_r = max(2, min(9 if near_dev else 22, max(2, int(short_s * 0.6)) if is_elong else int(spot_r * 0.45)))
-        raw_items.append({"cx": ix, "cy": iy, "radius": spot_r, "brush_radius": brush_r, "entry_angle": e_ang, "axis_angle": axis_ang, "is_elongated": is_elong, "bbox": (bx1, by1, bx2, by2), "local_mask": l_mask, "area": area, "contrast": z_sc, "near_device": near_dev, "max_attempts": 5 if (near_dev or area >= 40) else 3})
+        raw_items.append({"cx": ix, "cy": iy, "radius": spot_r, "brush_radius": brush_r, "entry_angle": e_ang, "axis_angle": axis_ang, "is_elongated": is_elong, "bbox": (bx1, by1, bx2, by2), "local_mask": l_mask, "area": float(np.sum(solid_core > 0)), "contrast": z_sc, "near_device": near_dev, "max_attempts": 5 if (near_dev or area >= 40) else 3})
 
     if debug_stats is not None:
         debug_stats.update({"candidates": len(valid_lbls), "accepted": len(raw_items), "dust_thresh": round(dust_th, 2)})
