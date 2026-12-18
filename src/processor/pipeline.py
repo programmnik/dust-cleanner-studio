@@ -3,24 +3,11 @@ import cv2
 import math
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
-from .zones import adjust_gamma, segment_three_zones, render_mask_preview
+from .zones import adjust_gamma, segment_three_zones
 from .corners import smudge_corner_triangles
 from .detector import build_cleaning_plan
 from .healer import execute_instruction_with_verify, draw_brush_cursor
-
-def _save_debug_report(img, device_mask, plan, dbg, output_dir, stem):
-    preview = render_mask_preview(img, device_mask, plan)
-    raw_comb = dbg.pop("raw_combined_mask", None)
-    if raw_comb is not None:
-        yel = preview.copy()
-        yel[raw_comb > 0] = (0, 255, 255)
-        preview = cv2.addWeighted(yel, 0.45, preview, 0.55, 0)
-    cv2.imwrite(str(output_dir / f"{stem}_mask_preview.jpg"), preview, [cv2.IMWRITE_JPEG_QUALITY, 95])
-    lines = [f"=== DEBUG REPORT: {stem} ==="] + [f"{k}: {v}" for k, v in dbg.items()]
-    lines.append(f"final_plan_count: {len(plan)}")
-    for item in plan[:15]:
-        lines.append(f"  - ({item.cx}, {item.cy}) area={item.area:.1f} contrast={item.contrast:.2f} near={item.near_device}")
-    (output_dir / f"{stem}_debug.txt").write_text("\n".join(lines), encoding="utf-8")
+from .debug_io import save_mask_debug_report, save_worker_log
 
 def process_single_image(task_data: dict) -> dict:
     cv2.setNumThreads(1)
@@ -43,7 +30,7 @@ def process_single_image(task_data: dict) -> dict:
     if task_data.get("mask_preview_only", False):
         dbg = dict(mask_audit)
         plan = build_cleaning_plan(img, device_mask, gamma=gamma_val, pass_idx=1, debug_stats=dbg)
-        _save_debug_report(img, device_mask, plan, dbg, output_dir, input_path.stem)
+        save_mask_debug_report(img, device_mask, plan, dbg, output_dir, input_path.stem)
         gc.collect()
         return {"file": input_path.name, "status": "ok", "spots_removed": f"Лог: {input_path.stem}_debug.txt | Найдено: {len(plan)}", "video": False}
 
@@ -78,8 +65,6 @@ def process_single_image(task_data: dict) -> dict:
                 w_logs.append(f"Pass {pass_idx}: targets={len(current_plan)}, ops_before={total_ops}")
             for instr in current_plan:
                 if total_ops >= max_ops:
-                    if save_logs:
-                        w_logs.append(f"  STOPPED BY max_ops={max_ops} at ({instr.cx}, {instr.cy})")
                     break
                 sx = instr.cx + int(math.cos(instr.entry_angle) * instr.radius * 0.8)
                 sy = instr.cy + int(math.sin(instr.entry_angle) * instr.radius * 0.8)
@@ -91,17 +76,12 @@ def process_single_image(task_data: dict) -> dict:
                 total_cleaned += 1
                 total_ops += max(1, attempts)
                 curr_x, curr_y = instr.cx, instr.cy
-
-            if pass_idx < 4 and total_ops < max_ops:
-                current_plan = pool.submit(build_cleaning_plan, working_img.copy(), device_mask, gamma_val, pass_idx + 1, None).result()
-            else:
-                current_plan = []
+            current_plan = pool.submit(build_cleaning_plan, working_img.copy(), device_mask, gamma_val, pass_idx + 1, None).result() if (pass_idx < 4 and total_ops < max_ops) else []
             gc.collect()
 
     if save_logs:
         w_logs.append(f"DONE: cleaned={total_cleaned}, passes={passes_done}, ops={total_ops}/{max_ops}")
-        (output_dir / f"{input_path.stem}_worker_log.txt").write_text("\n".join(w_logs), encoding="utf-8")
-
+        save_worker_log(w_logs, output_dir, input_path.stem)
     if writer:
         for _ in range(20):
             write_frame(working_img)

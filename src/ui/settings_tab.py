@@ -98,7 +98,8 @@ class SettingsTab(QWidget):
             self.lbl_status.setStyleSheet("color: #ef6c00; font-size: 11px; font-weight: bold;")
 
     def load_settings(self):
-        url = read_lan_url() or str(self.settings.value("lan_server_url", "http://127.0.0.1:8199"))
+        saved_u = str(self.settings.value("lan_server_url", "")).strip()
+        url = read_lan_url() or (saved_u if saved_u and "127.0.0.1" not in saved_u else "http://192.168.100.58:8199")
         self.combo_seg_mode.setCurrentIndex(min(2, int(self.settings.value("seg_mode", 0))))
         self.lan_url_edit.setText(url)
         adaptive = self.settings.value("adaptive", True, type=bool)
