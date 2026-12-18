@@ -53,7 +53,7 @@ def execute_instruction_with_verify(working_img: np.ndarray, instr: TaskInstruct
 
     # Запретная зона пера: минимум 3 px от контура мыши и провода, чтобы перо никогда не касалось устройства
     dist_to_dev = cv2.distanceTransform(np.where(roi_dev == 0, 255, 0).astype(np.uint8), cv2.DIST_L2, 5)
-    no_touch_zone = dist_to_dev <= 12.0
+    no_touch_zone = dist_to_dev <= 18.0
 
     dil_k = 5 if (instr.near_device and dtype == "color_stain") else (3 if instr.near_device else 13)
     work_mask = cv2.dilate(base_mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (dil_k, dil_k)))
