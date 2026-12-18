@@ -1,0 +1,28 @@
+=== DEBUG REPORT: 04.jpg ===
+mask_boundary_test: Local BiRefNet-general (1536px) | conf=96% (alpha>=10, pad=6px)
+needs_human_review: False
+image_size: 4870x3020
+device_mask_percent: 40.38
+area_noise_mad: 1.483
+dust_thresh: 3.781
+blob_thresh: 3.039
+raw_components_total: 17857
+candidates_after_area_filter: 2500
+drop_border_margin: 15
+drop_shadow_size_limit: 2
+drop_low_ring_contrast: 1909
+drop_not_enclosed_blob: 0
+accepted_near_device: 74
+accepted_open_bg: 500
+final_plan_count: 574
+top_10_largest_spots (cx, cy, area, contrast, near_device):
+  - (814, 2519) area=196.0 contrast=4.43 near=False
+  - (809, 2477) area=28.0 contrast=3.33 near=False
+  - (794, 2462) area=22.0 contrast=4.30 near=False
+  - (772, 2469) area=22.0 contrast=4.30 near=False
+  - (770, 2448) area=17.0 contrast=4.02 near=False
+  - (798, 2424) area=17.0 contrast=3.81 near=False
+  - (817, 2420) area=30.0 contrast=4.30 near=False
+  - (817, 2403) area=11.0 contrast=3.05 near=False
+  - (825, 2393) area=20.0 contrast=4.57 near=False
+  - (847, 2370) area=17.0 contrast=4.02 near=False

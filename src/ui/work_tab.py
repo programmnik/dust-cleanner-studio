@@ -11,6 +11,7 @@ SUPPORTED_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff"}
 class WorkTab(QWidget):
     start_requested = Signal()
     stop_requested = Signal()
+    shutdown_server_requested = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -78,6 +79,9 @@ class WorkTab(QWidget):
         self.btn_start = QPushButton("▶ Запустить обработку")
         self.btn_start.setStyleSheet("font-weight: bold; padding: 8px;")
         self.btn_stop = QPushButton("⏹ Остановить")
+        self.btn_kill_srv = QPushButton("🔌 Выключить сервер ПК")
+        self.btn_kill_srv.setStyleSheet("color: #c62828;")
+        self.btn_kill_srv.clicked.connect(self.shutdown_server_requested.emit)
         self.btn_stop.setEnabled(False)
 
         self.btn_start.clicked.connect(self.start_requested.emit)
@@ -85,6 +89,7 @@ class WorkTab(QWidget):
 
         action_row.addWidget(self.btn_start)
         action_row.addWidget(self.btn_stop)
+        action_row.addWidget(self.btn_kill_srv)
         layout.addLayout(action_row)
 
     def select_files(self):

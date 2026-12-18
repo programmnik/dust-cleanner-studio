@@ -29,6 +29,7 @@ class MainWindow(QMainWindow):
 
         self.work_tab.start_requested.connect(self.start_processing)
         self.work_tab.stop_requested.connect(self.stop_processing)
+        self.work_tab.shutdown_server_requested.connect(self.settings_tab.remote_shutdown)
 
     def start_processing(self):
         files = self.work_tab.selected_files
@@ -67,7 +68,7 @@ class MainWindow(QMainWindow):
                 "output_dir": str(out_dir),
                 "record_video": need_video, "mask_preview_only": self.work_tab.chk_mask_preview.isChecked(),
                 "gamma": cfg["gamma"],
-                "padding": cfg["padding"], "seg_mode": cfg["seg_mode"], "hf_token": cfg["hf_token"], "hf_model": cfg["hf_model"], "bg_confidence": cfg["bg_confidence"],
+                "padding": cfg["padding"], "seg_mode": cfg["seg_mode"], "lan_server_url": cfg["lan_server_url"], "bg_confidence": cfg["bg_confidence"],
             })
 
         actual_workers = min(optimal_workers, len(tasks))
