@@ -16,7 +16,7 @@ def _encode_multipart(fields: dict, files: dict) -> tuple[bytes, str]:
 def request_ai_detections(server_url: str, img_bgr: np.ndarray, dev_mask: np.ndarray, sens: int = 65, min_area: int = 5) -> tuple[list[dict], str]:
     url = server_url.strip().rstrip("/")
     if not url:
-        return [], "AI-детектор: URL сервера не задан"
+        return [], "AI-детектор ПК: не задан локальный URL"
     try:
         _, img_enc = cv2.imencode(".jpg", img_bgr, [cv2.IMWRITE_JPEG_QUALITY, 92])
         _, msk_enc = cv2.imencode(".png", dev_mask)
@@ -29,10 +29,10 @@ def request_ai_detections(server_url: str, img_bgr: np.ndarray, dev_mask: np.nda
             data = json.loads(resp.read().decode("utf-8"))
             if data.get("status") == "ok":
                 items = data.get("defects", [])
-                return items, f"AI-детектор (sens={sens}%): получено {len(items)} целей JSON"
-            return [], f"AI-детектор: ошибка ответа {data}"
+                return items, f"ПК AI-детектор ({url}, sens={sens}%): {len(items)} целей"
+            return [], f"ПК AI-детектор: ошибка {data}"
     except Exception as e:
-        return [], f"AI-детектор недоступен: {e}"
+        return [], f"ПК AI-детектор недоступен ({url}): {e}"
 
 def request_ai_patch_review(server_url: str, before_roi: np.ndarray, after_roi: np.ndarray, roi_dev: np.ndarray, seam_lim: float = 3.2, res_lim: float = 4.5) -> dict:
     url = server_url.strip().rstrip("/")
@@ -50,4 +50,4 @@ def request_ai_patch_review(server_url: str, before_roi: np.ndarray, after_roi: 
         with urllib.request.urlopen(req, timeout=8) as resp:
             return json.loads(resp.read().decode("utf-8"))
     except Exception as e:
-        return {"action": "accept", "reason": f"offline({e})"}
+        return {"action": "accept", "reason": f"lan_offline({e})"}
