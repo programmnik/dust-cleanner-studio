@@ -43,7 +43,7 @@ def _call_huggingface_segmentation_api(img_bgr: np.ndarray, token: str, model_id
         raise RuntimeError("Ошибка кодирования JPEG для API")
 
     clean_model = model_id.strip().strip("/")
-    url = f"https://huggingface.co{clean_model}"
+    url = f"https://router.huggingface.co/hf-inference/models/{clean_model}"
     req = urllib.request.Request(
         url,
         data=buf.tobytes(),

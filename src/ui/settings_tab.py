@@ -97,7 +97,7 @@ class SettingsTab(QWidget):
             return
         try:
             req = urllib.request.Request(
-                "https://huggingface.co",
+                "https://huggingface.co/api/whoami-v2",
                 headers={"Authorization": f"Bearer {token}"}
             )
             with urllib.request.urlopen(req, timeout=10) as resp:
