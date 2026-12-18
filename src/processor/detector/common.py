@@ -17,25 +17,26 @@ def order_nearest_from_largest(items: list[dict]) -> list[dict]:
     return ordered
 
 def compute_lab_anomaly_maps(img: np.ndarray, device_mask: np.ndarray, shadow_width: int = 150):
-    lab = cv2.cvtColor(cv2.GaussianBlur(img, (3, 3), 0), cv2.COLOR_BGR2LAB).astype(np.float32)
-    L_raw, A_raw, B_raw = cv2.split(lab)
+    """
+    Никаких глобальных искажений гаммы или растяжения гистограммы:
+    чистый локальный перепад пикселей относительно ближайших соседей (15x15) в LAB.
+    Одинаково точно ловит соринки и на белом фоне, и внутри глубокой тени у мыши.
+    """
+    lab = cv2.cvtColor(cv2.GaussianBlur(img, (3, 3), 0), cv2.COLOR_BGR2LAB)
+    L_u8, A_u8, B_u8 = cv2.split(lab)
+    L_f, A_f, B_f = L_u8.astype(np.float32), A_u8.astype(np.float32), B_u8.astype(np.float32)
 
     not_dev = np.where(device_mask == 0, 255, 0).astype(np.uint8)
     dist_map = cv2.distanceTransform(not_dev, cv2.DIST_L2, 5)
 
-    bg = (device_mask == 0)
-    p2, p98 = (float(np.percentile(L_raw[bg], 2)), float(np.percentile(L_raw[bg], 98))) if np.any(bg) else (0.0, 255.0)
-    L = np.clip((L_raw - p2) * (255.0 / max(25.0, p98 - p2)), 0, 255)
-    A, B = A_raw * 1.6, B_raw * 1.6
-
-    # Локальный детектор мелкой пыли и соринок (работает одинаково и в тени, и на свету)
-    L_u8 = L.astype(np.uint8)
+    # Локальный перепад относительно медианного фона (15x15) + морфология точечных выбросов
     k_m = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
-    l_fine = np.maximum(
-        np.abs(L - cv2.medianBlur(L_u8, 15).astype(np.float32)),
+    l_diff = np.maximum(
+        np.abs(L_f - cv2.medianBlur(L_u8, 15).astype(np.float32)),
         cv2.add(cv2.morphologyEx(L_u8, cv2.MORPH_BLACKHAT, k_m), cv2.morphologyEx(L_u8, cv2.MORPH_TOPHAT, k_m)).astype(np.float32)
     )
-    c_fine = np.maximum(np.abs(A - cv2.GaussianBlur(A, (19, 19), 0)), np.abs(B - cv2.GaussianBlur(B, (19, 19), 0)))
-    fine_map = np.maximum(l_fine, c_fine)
+    a_diff = np.abs(A_f - cv2.medianBlur(A_u8, 15).astype(np.float32)) * 1.8
+    b_diff = np.abs(B_f - cv2.medianBlur(B_u8, 15).astype(np.float32)) * 1.8
+    fine_map = np.maximum(l_diff, np.maximum(a_diff, b_diff))
 
-    return L_raw, A_raw, B_raw, L, A, B, fine_map, None, None, dist_map
+    return L_f, A_f, B_f, L_f, A_f * 1.6, B_f * 1.6, fine_map, None, None, dist_map
