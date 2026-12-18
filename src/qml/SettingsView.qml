@@ -45,6 +45,8 @@ ColumnLayout {
 
                 TwCard {
                     visible: root.sectionIdx === 2; title: backend.tr("sec_det_dust")
+                    TwSettingRow { label: "Режим AI-детектора:"; ComboBox { model: ["Только классика", "Комбинированный (Классика + AI)", "Только AI-детектор"]; currentIndex: backend.cfg("ai_detect_mode"); onActivated: backend.setCfg("ai_detect_mode", currentIndex) } }
+                    TwSettingRow { label: "AI-критик воркера (откат/доуборка JSON):"; Switch { checked: backend.cfg("ai_critic_enabled"); onToggled: backend.setCfg("ai_critic_enabled", checked) } }
                     TwSettingRow { label: "Чувствительность к соринкам (%):"; SpinBox { from: 10; to: 100; value: backend.cfg("dust_sens"); onValueModified: backend.setCfg("dust_sens", value) } }
                     TwSettingRow { label: "Мин. площадь пылинки (px):"; SpinBox { from: 1; to: 50; value: backend.cfg("dust_min_area"); onValueModified: backend.setCfg("dust_min_area", value) } }
                     TwSettingRow { label: "Порог плоскости кольца (%):"; SpinBox { from: 105; to: 300; stepSize: 5; value: backend.cfg("plane_z_min"); onValueModified: backend.setCfg("plane_z_min", value) } }

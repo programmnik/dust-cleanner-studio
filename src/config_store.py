@@ -13,6 +13,8 @@ DEFAULT_CONFIG = {
     "gamma": 0.40,
     "adaptive": True,
     "workers": 2,
+    "ai_detect_mode": 1,
+    "ai_critic_enabled": True,
     "dust_sens": 55,
     "dust_min_area": 10,
     "color_sens": 68,

@@ -5,7 +5,9 @@ from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 from .zones import adjust_gamma, segment_three_zones
 from .corners import smudge_corner_triangles
-from .detector import build_cleaning_plan
+from .detector import build_cleaning_plan, TaskInstruction
+from .ai_advisor import request_ai_detections
+import numpy as np
 from .healer import execute_instruction_with_verify, draw_brush_cursor
 from .debug_io import save_mask_debug_report, save_worker_log
 
@@ -61,7 +63,15 @@ def process_single_image(task_data: dict) -> dict:
     corners_cleaned = smudge_corner_triangles(working_img, device_mask, gamma_val, write_frame if record_video else None)
     emit(f"3/6 Углы проверены (сглажено: {corners_cleaned})", 35)
 
-    current_plan = build_cleaning_plan(working_img, device_mask, gamma=gamma_val, pass_idx=1, **d_kw)
+    ai_mode = int(task_data.get("ai_detect_mode", 1))
+    current_plan = [] if ai_mode == 2 else build_cleaning_plan(working_img, device_mask, gamma=gamma_val, pass_idx=1, **d_kw)
+    if ai_mode in (1, 2):
+        ai_items = request_ai_detections(task_data.get("lan_server_url", ""), working_img, device_mask, int(task_data.get("dust_sens", 55)))
+        emit(f"4.5/6 AI-детектор сервера добавил {len(ai_items)} целей", 48)
+        for d in ai_items:
+            x1, y1, x2, y2 = d["bbox"]
+            lm = np.ones((max(1, y2 - y1), max(1, x2 - x1)), dtype=np.uint8) * 255
+            current_plan.append(TaskInstruction(d["cx"], d["cy"], d["radius"], max(4, d["radius"] // 2), 0.0, 0.0, False, (x1, y1, x2, y2), lm, float(lm.size), 3.0, d["near_device"], 3, d["defect_type"]))
     n_col = sum(1 for x in current_plan if x.defect_type == "color_stain")
     n_gry = sum(1 for x in current_plan if x.defect_type == "gray_stain")
     emit(f"4/6 Детектор: {len(current_plan)} целей (пыль: {len(current_plan)-n_col-n_gry}, серых: {n_gry}, цветных: {n_col})", 45)

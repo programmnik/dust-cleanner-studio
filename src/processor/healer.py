@@ -6,6 +6,7 @@ from .zones import adjust_gamma
 from .detector import TaskInstruction
 from .near_healer import build_near_mouse_reference
 from .far_healer import build_far_background_reference
+from .ai_advisor import request_ai_patch_review
 
 def draw_brush_cursor(frame: np.ndarray, x: int, y: int, radius: int, active: bool = False):
     color = (0, 230, 110) if active else (255, 255, 255)
@@ -92,6 +93,15 @@ def execute_instruction_with_verify(working_img: np.ndarray, instr: TaskInstruct
                 write_frame_cb(adjust_gamma(working_img, gamma_val), pass_label, (instr.cx + int(round(math.cos(ang) * r_cur)), instr.cy + int(round(math.sin(ang) * r_cur)), cur_brush, True))
 
         clean_ok, seam_ok = _seam_and_clean_ok(orig_roi, roi_img, work_mask, target_clean, gamma_val, instr.near_device)
+        if bool(cfg.get("ai_critic_enabled", True)) and (instr.near_device or dtype != "dust"):
+            verdict = request_ai_patch_review(cfg.get("lan_server_url", ""), backup_roi, roi_img, roi_dev)
+            act = verdict.get("action", "accept")
+            if act == "rollback":
+                seam_ok = False
+            elif act == "retry":
+                clean_ok = False
+                method = int(verdict.get("method", method))
+                donor_r = int(verdict.get("donor_r", donor_r))
         if use_rollback and not seam_ok and instr.near_device and not strict_fb:
             roi_img = working_img[y1:y2, x1:x2] = backup_roi.copy()
             strict_fb = True
