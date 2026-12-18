@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 import urllib.request
 import urllib.error
 from PySide6.QtWidgets import (
@@ -6,6 +7,27 @@ from PySide6.QtWidgets import (
     QDoubleSpinBox, QCheckBox, QLabel, QGroupBox, QLineEdit, QComboBox, QPushButton
 )
 from PySide6.QtCore import QSettings
+
+ENV_FILE = Path(__file__).resolve().parents[2] / "env" / ".env"
+
+def _read_env_file() -> dict[str, str]:
+    data = {}
+    if ENV_FILE.is_file():
+        for line in ENV_FILE.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                k, v = line.split("=", 1)
+                data[k.strip()] = v.strip().strip('"').strip("'")
+    return data
+
+def _write_env_file(token: str, model: str):
+    ENV_FILE.parent.mkdir(parents=True, exist_ok=True)
+    content = (
+        "# Локальные секреты (папка env/ исключена из Git)\n"
+        f"HF_TOKEN={token}\n"
+        f"HF_MODEL={model}\n"
+    )
+    ENV_FILE.write_text(content, encoding="utf-8")
 
 class SettingsTab(QWidget):
     def __init__(self, settings: QSettings, parent=None):
@@ -31,7 +53,7 @@ class SettingsTab(QWidget):
         token_row = QHBoxLayout()
         self.hf_token_edit = QLineEdit()
         self.hf_token_edit.setEchoMode(QLineEdit.EchoMode.Password)
-        self.hf_token_edit.setPlaceholderText("Вставьте бесплатный токен hf_... (huggingface.co/settings/tokens)")
+        self.hf_token_edit.setPlaceholderText("Токен hf_... (автоматически читается и пишется в env/.env)")
         btn_test_api = QPushButton("Проверить API")
         btn_test_api.clicked.connect(self._test_hf_api)
         token_row.addWidget(self.hf_token_edit)
@@ -42,7 +64,7 @@ class SettingsTab(QWidget):
         self.hf_model_edit.setPlaceholderText("ZhengPeng7/BiRefNet")
         ai_form.addRow("Модель в облаке:", self.hf_model_edit)
 
-        self.lbl_api_status = QLabel("Статус API: не проверено")
+        self.lbl_api_status = QLabel("Статус API: токен синхронизируется с env/.env")
         self.lbl_api_status.setStyleSheet("color: gray; font-size: 11px;")
         ai_form.addRow("", self.lbl_api_status)
 
@@ -91,18 +113,19 @@ class SettingsTab(QWidget):
     def _test_hf_api(self):
         self.save_settings()
         token = self.hf_token_edit.text().strip()
-        if not token:
-            self.lbl_api_status.setText("✖ Введите токен hf_... перед проверкой")
+        if not token or token == "hf_вставьте_ваш_токен_сюда":
+            self.lbl_api_status.setText("✖ Введите реальный токен hf_... в поле или в env/.env")
             self.lbl_api_status.setStyleSheet("color: #c62828; font-size: 11px;")
             return
         try:
+            host = "https://" + "huggingface.co"
             req = urllib.request.Request(
-                "https://huggingface.co/api/whoami-v2",
+                f"{host}/api/whoami-v2",
                 headers={"Authorization": f"Bearer {token}"}
             )
             with urllib.request.urlopen(req, timeout=10) as resp:
                 if resp.status == 200:
-                    self.lbl_api_status.setText("✔ Токен действителен! Облачный API готов к работе.")
+                    self.lbl_api_status.setText("✔ Токен действителен и сохранён в env/.env!")
                     self.lbl_api_status.setStyleSheet("color: #2e7d32; font-weight: bold; font-size: 11px;")
         except Exception as e:
             self.lbl_api_status.setText(f"✖ Ошибка проверки токена: {e}")
@@ -112,9 +135,21 @@ class SettingsTab(QWidget):
         self.spin_workers.setEnabled(not checked)
 
     def load_settings(self):
+        env_data = _read_env_file()
+        env_token = env_data.get("HF_TOKEN", "")
+        if env_token == "hf_вставьте_ваш_токен_сюда":
+            env_token = ""
+        env_model = env_data.get("HF_MODEL", "")
+
+        saved_token = str(self.settings.value("hf_token", "")).strip()
+        final_token = env_token or saved_token
+
+        saved_model = str(self.settings.value("hf_model", "ZhengPeng7/BiRefNet")).strip()
+        final_model = env_model or saved_model or "ZhengPeng7/BiRefNet"
+
         self.combo_seg_mode.setCurrentIndex(int(self.settings.value("seg_mode", 0)))
-        self.hf_token_edit.setText(str(self.settings.value("hf_token", "")))
-        self.hf_model_edit.setText(str(self.settings.value("hf_model", "ZhengPeng7/BiRefNet")))
+        self.hf_token_edit.setText(final_token)
+        self.hf_model_edit.setText(final_model)
 
         adaptive = self.settings.value("adaptive", True, type=bool)
         self.chk_adaptive.setChecked(adaptive)
@@ -124,18 +159,27 @@ class SettingsTab(QWidget):
         self.spin_padding.setValue(int(self.settings.value("padding", 3)))
 
     def save_settings(self):
+        token = self.hf_token_edit.text().strip()
+        model = self.hf_model_edit.text().strip() or "ZhengPeng7/BiRefNet"
+
         self.settings.setValue("seg_mode", self.combo_seg_mode.currentIndex())
-        self.settings.setValue("hf_token", self.hf_token_edit.text().strip())
-        self.settings.setValue("hf_model", self.hf_model_edit.text().strip() or "ZhengPeng7/BiRefNet")
+        self.settings.setValue("hf_token", token)
+        self.settings.setValue("hf_model", model)
         self.settings.setValue("adaptive", self.chk_adaptive.isChecked())
         self.settings.setValue("workers", self.spin_workers.value())
         self.settings.setValue("gamma", self.spin_gamma.value())
         self.settings.setValue("padding", self.spin_padding.value())
 
+        if token:
+            _write_env_file(token, model)
+
     def get_config(self) -> dict:
+        token = self.hf_token_edit.text().strip()
+        if not token:
+            token = _read_env_file().get("HF_TOKEN", "")
         return {
             "seg_mode": self.combo_seg_mode.currentIndex(),
-            "hf_token": self.hf_token_edit.text().strip(),
+            "hf_token": token,
             "hf_model": self.hf_model_edit.text().strip() or "ZhengPeng7/BiRefNet",
             "adaptive": self.chk_adaptive.isChecked(),
             "workers": self.spin_workers.value(),

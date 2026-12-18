@@ -8,3 +8,5 @@ output/
 *.png
 .idea/
 .vscode/
+env/
+project_snapshot.txt
