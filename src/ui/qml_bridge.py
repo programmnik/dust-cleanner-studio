@@ -103,10 +103,11 @@ class AppBridge(QObject):
             t = dict(self._cfg); t.update({"input_path": str(f), "output_dir": str(od), "record_video": self.videoAll or f.name.lower() in targets or f.stem.lower() in targets, "mask_preview_only": self.maskPreviewOnly, "save_debug_logs": self.saveLogs})
             tasks.append(t)
         if not tasks: self.stateChanged.emit(); return
-        self._p_val, self._p_max = 0, len(tasks); self._log += f"--- {diag} ---\n"
+        self._p_val, self._p_max = 0, 100; self._log += f"--- {diag} ---\n"
         self._worker = BatchWorker(tasks, max_workers=min(workers, len(tasks)))
-        self._worker.progress_updated.connect(self._on_prog); self._worker.finished_all.connect(self._on_done); self._worker.start(); self.stateChanged.emit()
-    def _on_prog(self, d, t, msg): self._p_val = d; self._log += msg + "\n"; self.stateChanged.emit()
+        self._worker.progress_updated.connect(self._on_prog); self._worker.step_logged.connect(self._on_step); self._worker.finished_all.connect(self._on_done); self._worker.start(); self.stateChanged.emit()
+    def _on_step(self, msg, pct): self._p_val = pct; self._log += msg + "\n"; self.stateChanged.emit()
+    def _on_prog(self, d, t, msg): self._p_val = int(d * 100 / max(1, t)); self._log += msg + "\n"; self.stateChanged.emit()
     def _on_done(self): self._log += "=== Готово! ===\n"; self.stateChanged.emit()
     @Slot()
     def stopBatch(self):
