@@ -2,7 +2,7 @@ import os
 import cv2
 import numpy as np
 
-os.environ["OMP_NUM_THREADS"] = "2"
+os.environ["OMP_NUM_THREADS"] = "6"
 os.environ["OPENBLAS_NUM_THREADS"] = "2"
 os.environ["MKL_NUM_THREADS"] = "2"
 
@@ -15,7 +15,7 @@ def get_rembg_session():
         from rembg import new_session
 
         opts = ort.SessionOptions()
-        opts.intra_op_num_threads = 2
+        opts.intra_op_num_threads = 6
         opts.inter_op_num_threads = 1
         # Полноразмерная модель birefnet-general для максимальной точности границ и скосов
         _REMBG_SESSION = new_session("birefnet-general", sess_options=opts)

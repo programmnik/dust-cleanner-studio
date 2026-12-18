@@ -96,3 +96,10 @@ class MainWindow(QMainWindow):
     def _on_finished(self):
         self.work_tab.log_output.append("=== Готово! ===")
         self.work_tab.set_running_state(False)
+
+
+    def closeEvent(self, event):
+        if hasattr(self, "worker") and self.worker is not None:
+            self.worker.cancel()
+            self.worker.wait(500)
+        event.accept()
