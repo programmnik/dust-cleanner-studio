@@ -26,7 +26,7 @@ def process_single_image(task_data: dict) -> dict:
         seg_mode=int(task_data.get("seg_mode", 0)), bg_confidence=int(task_data.get("bg_confidence", 96)),
         lan_server_url=task_data.get("lan_server_url", "")
     )
-    d_kw = dict(dust_sens=int(task_data.get("dust_sens", 55)), color_sens=int(task_data.get("color_sens", 68)), shadow_width_px=int(task_data.get("shadow_width_px", 150)), max_shadow_spot=int(task_data.get("max_shadow_spot", 3500)))
+    d_kw = dict(dust_sens=int(task_data.get("dust_sens", 55)), color_sens=int(task_data.get("color_sens", 68)), shadow_width_px=int(task_data.get("shadow_width_px", 150)), max_shadow_spot=int(task_data.get("max_shadow_spot", 3500)), dust_min_area=int(task_data.get("dust_min_area", 3)), broad_scale_px=int(task_data.get("broad_scale_px", 121)), broad_max_area=int(task_data.get("broad_max_area", 160000)), shadow_sens=int(task_data.get("shadow_sens", 65)), plane_z_min=int(task_data.get("plane_z_min", 145)))
 
     if task_data.get("mask_preview_only", False):
         dbg = dict(mask_audit)

@@ -9,24 +9,16 @@ from .filters import score_candidate_against_shadow_plane
 
 @dataclass
 class TaskInstruction:
-    cx: int
-    cy: int
-    radius: int
-    brush_radius: int
-    entry_angle: float
-    axis_angle: float
-    is_elongated: bool
-    bbox: tuple[int, int, int, int]
-    local_mask: np.ndarray
-    area: float
-    contrast: float
-    near_device: bool
-    max_attempts: int
+    cx: int; cy: int; radius: int; brush_radius: int; entry_angle: float; axis_angle: float
+    is_elongated: bool; bbox: tuple[int, int, int, int]; local_mask: np.ndarray
+    area: float; contrast: float; near_device: bool; max_attempts: int
 
 def build_cleaning_plan(
     img: np.ndarray, device_mask: np.ndarray, gamma: float = 0.40,
     pass_idx: int = 1, visited_mask: np.ndarray | None = None, debug_stats: dict | None = None,
-    dust_sens: int = 55, color_sens: int = 68, shadow_width_px: int = 150, max_shadow_spot: int = 3500
+    dust_sens: int = 55, color_sens: int = 68, shadow_width_px: int = 150, max_shadow_spot: int = 3500,
+    dust_min_area: int = 3, broad_scale_px: int = 121, broad_max_area: int = 160000,
+    shadow_sens: int = 65, plane_z_min: int = 145
 ) -> list[TaskInstruction]:
     h, w = img.shape[:2]
     L_c, A_c, B_c, L, A, B, fine_map, _, _, dist_map = compute_lab_anomaly_maps(img, device_mask, shadow_width_px)
@@ -36,8 +28,8 @@ def build_cleaning_plan(
     l_noise = max(1.2, float(np.median(fine_map[far]) * 1.4826)) if np.any(far) else 1.5
     dust_th = max(4.2, l_noise * 2.85 * d_sc) * (1.0 if pass_idx == 1 else 0.88)
 
-    shadow_bin = detect_shadow_transition_blobs(L_c, A_c, B_c, device_mask, dist_map, shadow_width_px, max(dust_sens, color_sens))
-    broad_bin = detect_broad_stains(L_c, A_c, B_c, device_mask, dist_map, shadow_width_px, dust_sens, color_sens)
+    shadow_bin = detect_shadow_transition_blobs(L_c, A_c, B_c, device_mask, dist_map, shadow_width_px, shadow_sens)
+    broad_bin = detect_broad_stains(L_c, A_c, B_c, device_mask, dist_map, shadow_width_px, dust_sens, color_sens, broad_scale_px)
     dust_bin = np.where((device_mask == 0) & (fine_map > dust_th), 255, 0).astype(np.uint8)
 
     combined = cv2.bitwise_or(shadow_bin, cv2.bitwise_or(broad_bin, dust_bin))
@@ -49,13 +41,13 @@ def build_cleaning_plan(
     valid_lbls = []
     if num_l > 1:
         areas = stats[1:, cv2.CC_STAT_AREA]
-        idx = np.where((areas >= 3.0) & (areas <= 160000))[0] + 1
+        idx = np.where((areas >= float(dust_min_area)) & (areas <= float(broad_max_area)))[0] + 1
         if len(idx) > 2000:
             idx = idx[np.argsort(areas[idx - 1])[::-1][:2000]]
         valid_lbls = idx.tolist()
 
     raw_items = []
-    min_z = max(1.25, 2.25 - (max(dust_sens, color_sens) / 100.0) * 0.90)
+    min_z = max(1.05, float(plane_z_min) / 100.0)
     for lbl in valid_lbls:
         area = float(stats[lbl, cv2.CC_STAT_AREA])
         x, y, bw, bh = int(stats[lbl, 0]), int(stats[lbl, 1]), int(stats[lbl, 2]), int(stats[lbl, 3])

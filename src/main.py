@@ -5,6 +5,7 @@ from ui import MainWindow
 
 def main():
     app = QApplication(sys.argv)
+    app.setStyleSheet(DARK_MODERN_QSS)
     window = MainWindow()
     window.show()
     sys.exit(app.exec())
