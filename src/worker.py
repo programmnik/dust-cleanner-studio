@@ -1,7 +1,7 @@
 import os
 import signal
 import multiprocessing as mp
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures import ProcessPoolExecutor
 from PySide6.QtCore import QThread, Signal
 from processor import process_single_image
 
@@ -33,8 +33,9 @@ class BatchWorker(QThread):
             self._executor.shutdown(wait=False, cancel_futures=True)
 
     def run(self):
-        total = len(self.tasks)
+        total = max(1, len(self.tasks))
         done = 0
+        in_flight: dict[str, float] = {}
         ctx = mp.get_context("spawn")
         mgr = ctx.Manager()
         log_q = mgr.Queue()
@@ -44,26 +45,29 @@ class BatchWorker(QThread):
             while futures and not self._cancelled:
                 while not log_q.empty():
                     fname, step_txt, pct = log_q.get_nowait()
-                    overall_pct = int(((done + pct / 100.0) / max(1, total)) * 100)
-                    self.step_logged.emit(f"[{overall_pct:3d}%] {fname}: {step_txt}", overall_pct)
+                    in_flight[fname] = max(in_flight.get(fname, 0.0), min(99.0, float(pct)) / 100.0)
+                    exact_pct = int(round(((done + sum(in_flight.values())) / total) * 100))
+                    self.step_logged.emit(f"[{exact_pct:3d}%] {fname} ({int(pct)}%): {step_txt}", exact_pct)
 
-                done_futs = [f for f in futures if f.done()]
-                for fut in done_futs:
+                for fut in [f for f in futures if f.done()]:
                     task = futures.pop(fut)
                     if self._cancelled:
                         break
+                    fname = os.path.basename(task["input_path"])
+                    in_flight.pop(fname, None)
                     done += 1
+                    exact_pct = int(round((done / total) * 100))
                     try:
                         res = fut.result()
                         if res["status"] == "ok":
                             v_txt = " + видео" if res.get("video") else ""
-                            msg = f"[{int(done * 100 / total):3d}%] [OK] {res['file']}: {res['spots_removed']}{v_txt}"
+                            msg = f"[{exact_pct:3d}%] [OK] {res['file']}: {res['spots_removed']}{v_txt}"
                         else:
-                            msg = f"[{int(done * 100 / total):3d}%] [ERR] {res['file']}: {res.get('msg', 'ошибка')}"
+                            msg = f"[{exact_pct:3d}%] [ERR] {res['file']}: {res.get('msg', 'ошибка')}"
                     except Exception as e:
-                        msg = f"[{int(done * 100 / total):3d}%] [ERR] {os.path.basename(task['input_path'])}: {e}"
+                        msg = f"[{exact_pct:3d}%] [ERR] {fname}: {e}"
                     self.progress_updated.emit(done, total, msg)
-                self.msleep(80)
+                self.msleep(60)
         finally:
             if not self._cancelled and self._executor is not None:
                 self._executor.shutdown(wait=True)

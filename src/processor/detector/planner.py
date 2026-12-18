@@ -18,7 +18,7 @@ def build_cleaning_plan(
     img: np.ndarray, device_mask: np.ndarray, gamma: float = 0.40,
     pass_idx: int = 1, visited_mask: np.ndarray | None = None, debug_stats: dict | None = None,
     dust_sens: int = 55, color_sens: int = 68, shadow_width_px: int = 150, max_shadow_spot: int = 3500,
-    dust_min_area: int = 4, broad_scale_px: int = 121, broad_max_area: int = 160000,
+    dust_min_area: int = 10, broad_scale_px: int = 121, broad_max_area: int = 160000,
     shadow_sens: int = 65, plane_z_min: int = 145
 ) -> list[TaskInstruction]:
     h, w = img.shape[:2]
@@ -33,8 +33,7 @@ def build_cleaning_plan(
     br_bin = detect_broad_stains(L_c, A_c, B_c, device_mask, dist_map, shadow_width_px, dust_sens, color_sens, broad_scale_px)
     du_bin = np.where((device_mask == 0) & (dist_map >= 8.0) & (fine_map > dust_th), 255, 0).astype(np.uint8)
 
-    color_all = cv2.bitwise_or(c_sh, br_bin)
-    combined = cv2.bitwise_or(color_all, cv2.bitwise_or(g_sh, du_bin))
+    combined = cv2.bitwise_or(cv2.bitwise_or(c_sh, br_bin), cv2.bitwise_or(g_sh, du_bin))
     combined[device_mask > 0] = 0
     if visited_mask is not None:
         combined[visited_mask > 0] = 0
@@ -55,7 +54,7 @@ def build_cleaning_plan(
         ix, iy = min(w - 1, max(0, int(round(centroids[lbl][0])))), min(h - 1, max(0, int(round(centroids[lbl][1]))))
         near_dev = float(dist_map[iy, ix]) < float(shadow_width_px)
         is_color = bool(np.any(c_sh[y:y+bh, x:x+bw] > 0))
-        if near_dev and (area > max_shadow_spot or is_elong):
+        if near_dev and not is_color and area > max_shadow_spot:
             continue
 
         ring_sz = max(19, min(85, int(max(bw, bh) * 0.35)))
@@ -72,8 +71,10 @@ def build_cleaning_plan(
         if geom is None:
             continue
         l_mask, spot_r, brush_r, e_ang, axis_ang, is_elong = geom
+        if near_dev and not is_color and is_elong:
+            continue
         dtype = "color_stain" if is_color else ("gray_stain" if area >= 45.0 and not is_elong else "dust")
-        raw_items.append({"cx": ix, "cy": iy, "radius": spot_r, "brush_radius": brush_r, "entry_angle": e_ang, "axis_angle": axis_ang, "is_elongated": is_elong, "bbox": (bx1, by1, bx2, by2), "local_mask": l_mask, "area": float(np.sum(solid_core > 0)), "contrast": z_sc, "near_device": near_dev, "max_attempts": 6 if (near_dev or dtype != "dust") else 3, "defect_type": dtype})
+        raw_items.append({"cx": ix, "cy": iy, "radius": spot_r, "brush_radius": brush_r, "entry_angle": e_ang, "axis_angle": axis_ang, "is_elongated": is_elong, "bbox": (bx1, by1, bx2, by2), "local_mask": l_mask, "area": float(np.sum(solid_core > 0)), "contrast": z_sc, "near_device": near_dev, "max_attempts": 4 if (near_dev or dtype != "dust") else 2, "defect_type": dtype})
 
     if debug_stats is not None:
         debug_stats.update({"candidates": len(valid_lbls), "accepted": len(raw_items), "dust_thresh": round(dust_th, 2)})
