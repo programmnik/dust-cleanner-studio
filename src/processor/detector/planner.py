@@ -3,6 +3,7 @@ import numpy as np
 import math
 from dataclasses import dataclass
 from .common import order_nearest_from_largest, compute_lab_anomaly_maps
+from .shadow_detector import detect_shadow_transition_blobs
 from .filters import score_candidate_against_shadow_plane
 
 @dataclass
@@ -27,25 +28,27 @@ def build_cleaning_plan(
     dust_sens: int = 55, color_sens: int = 68, shadow_width_px: int = 150, max_shadow_spot: int = 3500
 ) -> list[TaskInstruction]:
     h, w = img.shape[:2]
-    L, A, B, fine_map, color_stain, luma_stain = compute_lab_anomaly_maps(img, device_mask, shadow_width_px)
-    dist_map = cv2.distanceTransform(np.where(device_mask == 0, 255, 0).astype(np.uint8), cv2.DIST_L2, 5)
+    L_c, A_c, B_c, L, A, B, fine_map, color_stain, luma_stain, dist_map = compute_lab_anomaly_maps(img, device_mask, shadow_width_px)
     far = dist_map > max(80, shadow_width_px)
 
-    d_sc = max(0.45, 1.85 - (dust_sens / 100.0) * 1.35)
-    c_sc = max(0.40, 1.80 - (color_sens / 100.0) * 1.35)
-    l_noise = max(1.1, float(np.median(fine_map[far]) * 1.4826)) if np.any(far) else 1.5
-    c_noise = max(0.9, float(np.median(color_stain[far]) * 1.4826)) if np.any(far) else 1.2
+    d_sc = max(0.55, 2.25 - (dust_sens / 100.0) * 1.55)
+    c_sc = max(0.55, 2.35 - (color_sens / 100.0) * 1.65)
+    l_noise = max(1.2, float(np.median(fine_map[far]) * 1.4826)) if np.any(far) else 1.5
+    c_noise = max(1.1, float(np.median(color_stain[far]) * 1.4826)) if np.any(far) else 1.3
 
     mult = 1.0 if pass_idx == 1 else 0.88
-    dust_th = max(3.2, l_noise * 2.55 * d_sc) * mult
-    color_th = max(2.2, c_noise * 2.40 * c_sc) * mult
-    luma_th = max(3.5, l_noise * 2.75 * d_sc) * mult
+    dust_th = max(4.2, l_noise * 2.85 * d_sc) * mult
+    color_th = max(3.2, c_noise * 2.80 * c_sc) * mult
+    luma_th = max(4.5, l_noise * 3.00 * d_sc) * mult
 
+    # 1. Отдельный локальный детектор переходов в тени возле мыши
+    shadow_bin = detect_shadow_transition_blobs(L_c, A_c, B_c, device_mask, dist_map, shadow_width_px, max(dust_sens, color_sens))
+    # 2. Детектор пыли, цветных пятен и разводов на открытом фоне
     dust_bin = np.where((device_mask == 0) & (fine_map > dust_th), 255, 0).astype(np.uint8)
-    color_bin = np.where((device_mask == 0) & (color_stain > color_th), 255, 0).astype(np.uint8)
-    luma_bin = np.where((dist_map >= shadow_width_px) & (luma_stain > luma_th), 255, 0).astype(np.uint8)
+    color_bin = np.where(far & (color_stain > color_th), 255, 0).astype(np.uint8)
+    luma_bin = np.where(far & (luma_stain > luma_th), 255, 0).astype(np.uint8)
 
-    combined = cv2.bitwise_or(dust_bin, cv2.bitwise_or(color_bin, luma_bin))
+    combined = cv2.bitwise_or(shadow_bin, cv2.bitwise_or(dust_bin, cv2.bitwise_or(color_bin, luma_bin)))
     combined[device_mask > 0] = 0
     if visited_mask is not None:
         combined[visited_mask > 0] = 0
@@ -54,13 +57,13 @@ def build_cleaning_plan(
     valid_lbls = []
     if num_l > 1:
         areas = stats[1:, cv2.CC_STAT_AREA]
-        idx = np.where((areas >= 2.0) & (areas <= 65000))[0] + 1
-        if len(idx) > 2500:
-            idx = idx[np.argsort(areas[idx - 1])[::-1][:2500]]
+        idx = np.where((areas >= 3.0) & (areas <= 65000))[0] + 1
+        if len(idx) > 2000:
+            idx = idx[np.argsort(areas[idx - 1])[::-1][:2000]]
         valid_lbls = idx.tolist()
 
     raw_items = []
-    min_z = max(1.30, 2.25 - (max(dust_sens, color_sens) / 100.0) * 0.85)
+    min_z = max(1.35, 2.35 - (max(dust_sens, color_sens) / 100.0) * 0.90)
     for lbl in valid_lbls:
         area = float(stats[lbl, cv2.CC_STAT_AREA])
         x, y, bw, bh = int(stats[lbl, 0]), int(stats[lbl, 1]), int(stats[lbl, 2]), int(stats[lbl, 3])
@@ -68,8 +71,7 @@ def build_cleaning_plan(
             continue
         ix, iy = min(w - 1, max(0, int(round(centroids[lbl][0])))), min(h - 1, max(0, int(round(centroids[lbl][1]))))
         near_dev = float(dist_map[iy, ix]) < float(shadow_width_px)
-        has_color = bool(np.any(color_bin[y:y+bh, x:x+bw] > 0))
-        if near_dev and not has_color and area > max_shadow_spot:
+        if near_dev and area > max_shadow_spot:
             continue
 
         ring_sz = 39 if area >= 800 else 19

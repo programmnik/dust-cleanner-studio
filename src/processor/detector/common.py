@@ -27,8 +27,8 @@ def compute_lab_anomaly_maps(img: np.ndarray, device_mask: np.ndarray, shadow_wi
 
     bg = (device_mask == 0)
     p2, p98 = (float(np.percentile(L_c[bg], 2)), float(np.percentile(L_c[bg], 98))) if np.any(bg) else (0.0, 255.0)
-    L = np.clip((L_c - p2) * (255.0 / max(22.0, p98 - p2)), 0, 255)
-    A, B = A_c * 1.8, B_c * 1.8
+    L = np.clip((L_c - p2) * (255.0 / max(25.0, p98 - p2)), 0, 255)
+    A, B = A_c * 1.4, B_c * 1.4
 
     L_u8 = L.astype(np.uint8)
     k_m = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
@@ -40,11 +40,13 @@ def compute_lab_anomaly_maps(img: np.ndarray, device_mask: np.ndarray, shadow_wi
     fine_map = np.maximum(l_fine, c_fine)
 
     v = bg.astype(np.float32)
-    v19, v71, v141 = cv2.GaussianBlur(v, (19, 19), 0) + 1e-5, cv2.GaussianBlur(v, (71, 71), 0) + 1e-5, cv2.GaussianBlur(v, (141, 141), 0) + 1e-5
-    luma_stain = np.abs((cv2.GaussianBlur(L * v, (19, 19), 0) / v19) - (cv2.GaussianBlur(L * v, (71, 71), 0) / v71))
+    v21 = cv2.GaussianBlur(v, (21, 21), 0) + 1e-5
+    v75 = cv2.GaussianBlur(v, (75, 75), 0) + 1e-5
+    v141 = cv2.GaussianBlur(v, (141, 141), 0) + 1e-5
 
-    a19, a71, a141 = cv2.GaussianBlur(A * v, (19, 19), 0) / v19, cv2.GaussianBlur(A * v, (71, 71), 0) / v71, cv2.GaussianBlur(A * v, (141, 141), 0) / v141
-    b19, b71, b141 = cv2.GaussianBlur(B * v, (19, 19), 0) / v19, cv2.GaussianBlur(B * v, (71, 71), 0) / v71, cv2.GaussianBlur(B * v, (141, 141), 0) / v141
-    color_stain = np.maximum(np.hypot(a19 - a71, b19 - b71), np.hypot(a19 - a141, b19 - b141))
+    luma_stain = np.abs((cv2.GaussianBlur(L * v, (21, 21), 0) / v21) - (cv2.GaussianBlur(L * v, (75, 75), 0) / v75))
+    a21, a75, a141 = cv2.GaussianBlur(A * v, (21, 21), 0) / v21, cv2.GaussianBlur(A * v, (75, 75), 0) / v75, cv2.GaussianBlur(A * v, (141, 141), 0) / v141
+    b21, b75, b141 = cv2.GaussianBlur(B * v, (21, 21), 0) / v21, cv2.GaussianBlur(B * v, (75, 75), 0) / v75, cv2.GaussianBlur(B * v, (141, 141), 0) / v141
+    color_stain = np.maximum(np.hypot(a21 - a75, b21 - b75), np.hypot(a21 - a141, b21 - b141))
 
-    return L, A, B, fine_map, color_stain, luma_stain
+    return L_c, A_c, B_c, L, A, B, fine_map, color_stain, luma_stain, dist_map
