@@ -2,10 +2,6 @@ import cv2
 import numpy as np
 
 def _neutralize_color_keep_shadow_luma(roi_img: np.ndarray, work_mask: np.ndarray, roi_dev: np.ndarray, donor_r: int) -> np.ndarray:
-    """
-    Удаляет жёлтые/цветные пятна в тени возле мыши:
-    выравнивает цветовые каналы A и B по чистому фону, но сохраняет исходную яркость тени L!
-    """
     donor_ban = cv2.dilate(roi_dev, np.ones((9, 9), np.uint8))
     halo_skip = cv2.dilate(work_mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9)))
     r_k = max(25, donor_r * 3 + 1)
@@ -34,13 +30,12 @@ def _neutralize_color_keep_shadow_luma(roi_img: np.ndarray, work_mask: np.ndarra
 
 def build_near_mouse_reference(
     roi_img: np.ndarray, work_mask: np.ndarray, roi_dev: np.ndarray,
-    method: int, donor_r: int, halo_px: int, defect_type: str = "dust", strict_fallback: bool = False
+    method: int, donor_r: int, halo_px: int, defect_type: str = "dust",
+    strict_fallback: bool = False, keep_luma_color: bool = True
 ) -> np.ndarray:
-    # Если это жёлтое/цветное пятно возле мыши — убираем цвет, сохраняя яркость тени!
-    if defect_type == "color_stain":
+    if defect_type == "color_stain" and keep_luma_color:
         return _neutralize_color_keep_shadow_luma(roi_img, work_mask, roi_dev, donor_r)
 
-    # Расширяем запретную зону корпуса и проводов при откате (strict_fallback=True)
     ban_k = 15 if strict_fallback else 9
     donor_ban = cv2.dilate(roi_dev, np.ones((ban_k, ban_k), np.uint8))
     ring_k = 17 if strict_fallback else 11

@@ -33,8 +33,10 @@ def execute_instruction_with_verify(working_img: np.ndarray, instr: TaskInstruct
     cfg, (h, w) = (w_cfg or {}), working_img.shape[:2]
     bx1, by1, bx2, by2 = instr.bbox
     dtype = getattr(instr, "defect_type", "dust")
+    keep_luma = bool(cfg.get("near_keep_luma_color", True))
+    use_rollback = bool(cfg.get("near_seam_rollback", True))
     if instr.near_device:
-        method, donor_r, halo_px = int(cfg.get("near_method", 0)), int(cfg.get("near_donor_r", 8)), int(cfg.get("near_halo_px", 2))
+        method, donor_r, halo_px = int(cfg.get("near_method", 0)), int(cfg.get("near_donor_r", 7)), int(cfg.get("near_halo_px", 2))
         feather_base, blend_max = int(cfg.get("near_feather", 5)), float(cfg.get("near_blend", 95)) / 100.0
     else:
         method, donor_r, halo_px = int(cfg.get("far_method", 2)), int(cfg.get("far_donor_r", 24)), int(cfg.get("far_halo_px", 6))
@@ -54,11 +56,11 @@ def execute_instruction_with_verify(working_img: np.ndarray, instr: TaskInstruct
         return 0
 
     strict_fb = False
-    target_clean = build_near_mouse_reference(roi_img, work_mask, roi_dev, method, donor_r, halo_px, dtype, False) if instr.near_device else build_far_background_reference(roi_img, work_mask, roi_dev, method, donor_r, halo_px)
+    target_clean = build_near_mouse_reference(roi_img, work_mask, roi_dev, method, donor_r, halo_px, dtype, False, keep_luma) if instr.near_device else build_far_background_reference(roi_img, work_mask, roi_dev, method, donor_r, halo_px)
     yy, xx = np.mgrid[0:(y2 - y1), 0:(x2 - x1)].astype(np.float32)
     dist_m = np.hypot(xx - (instr.cx - x1), yy - (instr.cy - y1))
     max_span = max(2.0, float(instr.radius + (2 if instr.near_device else 6)))
-    sub_steps = 8 if (instr.near_device or dtype != "dust") else 4
+    sub_steps = int(cfg.get("near_sub_steps", 8)) if (instr.near_device or dtype != "dust") else 4
 
     attempts_used = 0
     for attempt in range(instr.max_attempts):
@@ -81,10 +83,10 @@ def execute_instruction_with_verify(working_img: np.ndarray, instr: TaskInstruct
                 write_frame_cb(adjust_gamma(working_img, gamma_val), pass_label, (instr.cx + int(round(math.cos(ang) * r_cur)), instr.cy + int(round(math.sin(ang) * r_cur)), cur_brush, True))
 
         clean_ok, seam_ok = _seam_and_clean_ok(orig_roi, roi_img, work_mask, target_clean, gamma_val, instr.near_device)
-        if not seam_ok and instr.near_device and not strict_fb:
+        if use_rollback and not seam_ok and instr.near_device and not strict_fb:
             roi_img = working_img[y1:y2, x1:x2] = backup_roi.copy()
             strict_fb = True
-            target_clean = build_near_mouse_reference(roi_img, work_mask, roi_dev, method, donor_r, halo_px, dtype, True)
+            target_clean = build_near_mouse_reference(roi_img, work_mask, roi_dev, method, donor_r, halo_px, dtype, True, keep_luma)
             continue
         if clean_ok:
             break
