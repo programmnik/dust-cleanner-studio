@@ -1,23 +1,24 @@
 from pathlib import Path
 from PySide6.QtWidgets import QMainWindow, QTabWidget, QMessageBox
-from PySide6.QtCore import QSettings
 from .work_tab import WorkTab
 from .settings_tab import SettingsTab
+from .editor_tab import EditorTab
 from resources import calculate_optimal_workers
 from worker import BatchWorker
 
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("DustCleaner Studio — Авто-ретушь и видеоотчеты")
-        self.resize(780, 620)
-        self.settings = QSettings("DustCleanerStudio", "AppConfig")
+        self.setWindowTitle("DustCleaner Studio — Авто-ретушь, LAN-сервер и ручной редактор")
+        self.resize(860, 680)
         self.worker: BatchWorker | None = None
 
         self.tabs = QTabWidget()
         self.work_tab = WorkTab()
-        self.settings_tab = SettingsTab(self.settings)
+        self.settings_tab = SettingsTab()
+        self.editor_tab = EditorTab(self.settings_tab.get_config)
         self.tabs.addTab(self.work_tab, "Обработка")
+        self.tabs.addTab(self.editor_tab, "Редактор (ручная правка)")
         self.tabs.addTab(self.settings_tab, "Настройки")
         self.setCentralWidget(self.tabs)
 
@@ -43,13 +44,13 @@ class MainWindow(QMainWindow):
             out_dir = Path(custom_out) if custom_out else (fpath.parent / "output")
             out_dir.mkdir(parents=True, exist_ok=True)
             need_vid = video_all or (fpath.name.lower() in target_names) or (fpath.stem.lower() in target_names)
-            tasks.append({
+            t_item = dict(cfg)
+            t_item.update({
                 "input_path": str(fpath), "output_dir": str(out_dir), "record_video": need_vid,
                 "mask_preview_only": self.work_tab.chk_mask_preview.isChecked(),
                 "save_debug_logs": self.work_tab.chk_save_logs.isChecked(),
-                "gamma": cfg["gamma"], "dust_sens": cfg["dust_sens"], "color_sens": cfg["color_sens"], "max_shadow_spot": cfg["max_shadow_spot"], "padding": cfg["padding"], "seg_mode": cfg["seg_mode"],
-                "lan_server_url": cfg["lan_server_url"], "bg_confidence": cfg["bg_confidence"]
             })
+            tasks.append(t_item)
 
         self.work_tab.set_running_state(True)
         self.work_tab.progress_bar.setMaximum(len(tasks))

@@ -26,10 +26,10 @@ def process_single_image(task_data: dict) -> dict:
         seg_mode=int(task_data.get("seg_mode", 0)), bg_confidence=int(task_data.get("bg_confidence", 96)),
         lan_server_url=task_data.get("lan_server_url", "")
     )
+    d_kw = dict(dust_sens=int(task_data.get("dust_sens", 55)), color_sens=int(task_data.get("color_sens", 68)), shadow_width_px=int(task_data.get("shadow_width_px", 150)), max_shadow_spot=int(task_data.get("max_shadow_spot", 3500)))
 
     if task_data.get("mask_preview_only", False):
         dbg = dict(mask_audit)
-        d_kw = dict(dust_sens=int(task_data.get("dust_sens", 65)), color_sens=int(task_data.get("color_sens", 75)), max_shadow_spot=int(task_data.get("max_shadow_spot", 2500)))
         plan = build_cleaning_plan(img, device_mask, gamma=gamma_val, pass_idx=1, debug_stats=dbg, **d_kw)
         save_mask_debug_report(img, device_mask, plan, dbg, output_dir, input_path.stem)
         gc.collect()
@@ -51,7 +51,6 @@ def process_single_image(task_data: dict) -> dict:
         writer.write(vis)
 
     corners_cleaned = smudge_corner_triangles(working_img, device_mask, gamma_val, write_frame if record_video else None)
-    d_kw = dict(dust_sens=int(task_data.get("dust_sens", 65)), color_sens=int(task_data.get("color_sens", 75)), max_shadow_spot=int(task_data.get("max_shadow_spot", 2500)))
     current_plan = build_cleaning_plan(working_img, device_mask, gamma=gamma_val, pass_idx=1, **d_kw)
     max_ops = max(30, len(current_plan)) * 5
     curr_x, curr_y, total_cleaned, total_ops, passes_done = w // 2, h // 2, 0, 0, 0
@@ -63,18 +62,15 @@ def process_single_image(task_data: dict) -> dict:
                 break
             passes_done = pass_idx
             lbl = f"Pass {pass_idx}/4 (plan: {len(current_plan)}, limit: {max_ops})"
-            if save_logs:
-                w_logs.append(f"Pass {pass_idx}: targets={len(current_plan)}, ops_before={total_ops}")
             for instr in current_plan:
                 if total_ops >= max_ops:
                     break
-                sx = instr.cx + int(math.cos(instr.entry_angle) * instr.radius * 0.8)
-                sy = instr.cy + int(math.sin(instr.entry_angle) * instr.radius * 0.8)
+                sx, sy = instr.cx + int(math.cos(instr.entry_angle) * instr.radius * 0.8), instr.cy + int(math.sin(instr.entry_angle) * instr.radius * 0.8)
                 if record_video:
                     for f in range(1, 4):
                         t = f / 3.0
                         write_frame(adjust_gamma(working_img, gamma_val), lbl, (int(curr_x + (sx - curr_x) * t), int(curr_y + (sy - curr_y) * t), instr.brush_radius, False))
-                attempts = execute_instruction_with_verify(working_img, instr, device_mask, gamma_val, write_frame if record_video else None, lbl)
+                attempts = execute_instruction_with_verify(working_img, instr, device_mask, gamma_val, write_frame if record_video else None, lbl, w_cfg=task_data)
                 total_cleaned += 1
                 total_ops += max(1, attempts)
                 curr_x, curr_y = instr.cx, instr.cy
