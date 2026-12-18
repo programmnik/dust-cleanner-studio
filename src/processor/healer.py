@@ -78,7 +78,8 @@ def execute_instruction_with_verify(working_img: np.ndarray, instr: TaskInstruct
         for s in range(sub_steps):
             prog = (s + 1) / float(sub_steps)
             cur_brush = max(2, min(int(min_d) - 2, int(round(instr.brush_radius * (1.0 - 0.45 * prog)))))
-            f_sz = max(3, (min(feather_base + (2 if strict_fb else 0), safe_feather_cap) // 2) * 2 + 1)
+            extra_f = max(0, int(instr.radius * 0.35)) if not instr.near_device else 0
+            f_sz = max(3, (min(feather_base + extra_f + (2 if strict_fb else 0), safe_feather_cap) // 2) * 2 + 1)
             step_mask = np.where((work_mask > 0) & (dist_m >= max_span * max(0.0, 1.0 - prog * 1.15)), 255, 0).astype(np.uint8)
             if not np.any(step_mask > 0):
                 step_mask = work_mask.copy()

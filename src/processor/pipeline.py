@@ -71,7 +71,9 @@ def process_single_image(task_data: dict) -> dict:
         ai_items, ai_log_msg = request_ai_detections(task_data.get("lan_server_url", ""), working_img, device_mask, int(task_data.get("ai_detect_sens", 65)), int(task_data.get("ai_detect_min_area", 5)))
         for d in ai_items:
             x1, y1, x2, y2 = d["bbox"]
-            lm = np.ones((max(1, y2 - y1), max(1, x2 - x1)), dtype=np.uint8) * 255
+            bw, bh = max(3, x2 - x1), max(3, y2 - y1)
+            lm = np.zeros((bh, bw), dtype=np.uint8)
+            cv2.ellipse(lm, (bw // 2, bh // 2), (max(1, bw // 2 - 1), max(1, bh // 2 - 1)), 0, 0, 360, 255, -1)
             current_plan.append(TaskInstruction(d["cx"], d["cy"], d["radius"], max(4, d["radius"] // 2), 0.0, 0.0, False, (x1, y1, x2, y2), lm, float(lm.size), 3.0, d["near_device"], 3, d["defect_type"]))
 
     emit(f"4/6 Детектор: классика={classic_cnt} | {ai_log_msg} | всего={len(current_plan)}", 45)
