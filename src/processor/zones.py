@@ -1,8 +1,6 @@
 import os
 import gc
 import tempfile
-import urllib.request
-import urllib.error
 from pathlib import Path
 import cv2
 import numpy as np
@@ -30,13 +28,12 @@ def adjust_gamma(image: np.ndarray, gamma: float = 0.40) -> np.ndarray:
     table = np.array([((i / 255.0) ** inv_gamma) * 255 for i in np.arange(0, 256)]).astype("uint8")
     return cv2.LUT(image, table)
 
-def _call_free_public_birefnet_space(img_bgr: np.ndarray) -> np.ndarray:
+def _call_cloud_segmentation(img_bgr: np.ndarray, token: str, model_id: str) -> tuple[np.ndarray, str]:
     """
-    Бесплатно отправляет фото (до 1536px) в публичный облачный сервис ZhengPeng7/BiRefNet
-    БЕЗ регистрации и БЕЗ токена, возвращая высокоточную альфа-маску.
+    Вызывает облачную сегментацию с передачей HF_TOKEN:
+    1) Пробует официальный InferenceClient (для моделей с активным провайдером, например briaai/RMBG-2.0)
+    2) Если модель хостится на HF Spaces (ZhengPeng7/BiRefNet) — вызывает Space через gradio_client с токеном.
     """
-    from gradio_client import Client, handle_file
-
     h, w = img_bgr.shape[:2]
     scale = min(1.0, 1536.0 / max(w, h))
     sw, sh = int(w * scale), int(h * scale)
@@ -46,19 +43,42 @@ def _call_free_public_birefnet_space(img_bgr: np.ndarray) -> np.ndarray:
         in_path = Path(tmpdir) / "input.jpg"
         cv2.imwrite(str(in_path), send_img, [cv2.IMWRITE_JPEG_QUALITY, 94])
 
-        client = Client("ZhengPeng7/BiRefNet", verbose=False)
-        result = client.predict(
+        # Попытка 1: Официальный InferenceClient (если выбрана модель из Inference Providers)
+        if "birefnet" not in model_id.lower():
+            try:
+                from huggingface_hub import InferenceClient
+                client = InferenceClient(token=token)
+                segments = client.image_segmentation(str(in_path), model=model_id)
+                if segments:
+                    # Собираем маски всех объектов переднего плана (исключая 'background')
+                    acc_mask = np.zeros((sh, sw), dtype=np.uint8)
+                    for seg in segments:
+                        lbl = str(getattr(seg, "label", "")).lower()
+                        if lbl not in ("background", "bg", "wall", "floor"):
+                            pil_m = getattr(seg, "mask", None)
+                            if pil_m is not None:
+                                m_arr = np.array(pil_m.convert("L"))
+                                acc_mask = np.maximum(acc_mask, m_arr)
+                    if np.any(acc_mask > 0):
+                        return cv2.resize(acc_mask, (w, h), interpolation=cv2.INTER_LINEAR), f"HF Inference ({model_id})"
+            except Exception:
+                pass
+
+        # Попытка 2: Облачный Space ZhengPeng7/BiRefNet с авторизацией по токену (решает 401 и 400)
+        from gradio_client import Client, handle_file
+        space_id = model_id if "/" in model_id else "ZhengPeng7/BiRefNet"
+        g_client = Client(space_id, token=token, verbose=False)
+        result = g_client.predict(
             images=handle_file(str(in_path)),
             resolution="1024x1024",
             weights_file="General",
             api_name="/image"
         )
 
-        # Gradio ImageSlider возвращает кортеж (orig_path, cutout_rgba_path) или строку пути
         cutout_path = result[1] if isinstance(result, (list, tuple)) else result
         decoded = cv2.imread(str(cutout_path), cv2.IMREAD_UNCHANGED)
         if decoded is None:
-            raise RuntimeError("Публичный BiRefNet Space не вернул изображение")
+            raise RuntimeError("Cloud Space не вернул файл маски")
 
         if decoded.ndim == 3 and decoded.shape[2] == 4:
             alpha_small = decoded[:, :, 3]
@@ -67,47 +87,7 @@ def _call_free_public_birefnet_space(img_bgr: np.ndarray) -> np.ndarray:
         else:
             alpha_small = decoded
 
-        return cv2.resize(alpha_small, (w, h), interpolation=cv2.INTER_LINEAR)
-
-def _call_huggingface_token_api(img_bgr: np.ndarray, token: str, model_id: str) -> np.ndarray:
-    h, w = img_bgr.shape[:2]
-    scale = min(1.0, 1600.0 / max(w, h))
-    sw, sh = int(w * scale), int(h * scale)
-    send_img = cv2.resize(img_bgr, (sw, sh), interpolation=cv2.INTER_AREA)
-
-    ok, buf = cv2.imencode(".jpg", send_img, [cv2.IMWRITE_JPEG_QUALITY, 94])
-    if not ok:
-        raise RuntimeError("Ошибка кодирования JPEG")
-
-    clean_model = model_id.strip().strip("/")
-    host = "https://" + "router.huggingface.co"
-    url = f"{host}/hf-inference/models/{clean_model}"
-    req = urllib.request.Request(
-        url,
-        data=buf.tobytes(),
-        headers={
-            "Authorization": f"Bearer {token}",
-            "Content-Type": "image/jpeg",
-            "x-wait-for-model": "true"
-        },
-        method="POST"
-    )
-    with urllib.request.urlopen(req, timeout=60) as resp:
-        resp_bytes = resp.read()
-
-    arr = np.frombuffer(resp_bytes, dtype=np.uint8)
-    decoded = cv2.imdecode(arr, cv2.IMREAD_UNCHANGED)
-    if decoded is None:
-        raise RuntimeError("API вернул некорректный ответ")
-
-    if decoded.ndim == 3 and decoded.shape[2] == 4:
-        alpha_small = decoded[:, :, 3]
-    elif decoded.ndim == 3:
-        alpha_small = cv2.cvtColor(decoded, cv2.COLOR_BGR2GRAY)
-    else:
-        alpha_small = decoded
-
-    return cv2.resize(alpha_small, (w, h), interpolation=cv2.INTER_LINEAR)
+        return cv2.resize(alpha_small, (w, h), interpolation=cv2.INTER_LINEAR), f"Cloud Space ({space_id})"
 
 def _run_local_isnet(img_bgr: np.ndarray) -> np.ndarray:
     from rembg import remove
@@ -140,19 +120,18 @@ def segment_three_zones(
     alpha_full = None
     source_label = ""
 
-    # seg_mode: 0 = Авто (Облако без токена/с токеном -> локально), 1 = Только облако, 2 = Только локально
     if seg_mode in (0, 1):
-        try:
-            if hf_token:
-                alpha_full = _call_huggingface_token_api(img, hf_token, hf_model)
-                source_label = f"Cloud HF API ({hf_model})"
-            else:
-                alpha_full = _call_free_public_birefnet_space(img)
-                source_label = "Cloud Free BiRefNet (No-Token Space)"
-        except Exception as e:
+        if not hf_token:
             if seg_mode == 1:
-                raise RuntimeError(f"Ошибка облачного API: {e}")
-            source_label = f"Local fallback ({str(e)[:55]})"
+                raise RuntimeError("Не указан HF_TOKEN в настройках или в env/.env!")
+            source_label = "Local isnet (нет токена HF)"
+        else:
+            try:
+                alpha_full, source_label = _call_cloud_segmentation(img, hf_token, hf_model)
+            except Exception as e:
+                if seg_mode == 1:
+                    raise RuntimeError(f"Ошибка облачного API: {e}")
+                source_label = f"Local fallback ({str(e)[:75]})"
 
     if alpha_full is None:
         alpha_full = _run_local_isnet(img)
