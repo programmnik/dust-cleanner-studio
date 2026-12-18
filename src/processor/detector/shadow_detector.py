@@ -15,7 +15,7 @@ def detect_shadow_transition_blobs(
     сравнивает каждый пиксель с локальной медианной поверхностью тени (25px),
     исключая пиксели самой мыши.
     """
-    in_shadow = (device_mask == 0) & (dist_map <= float(shadow_width))
+    in_shadow = (device_mask == 0) & (dist_map >= 6.0) & (dist_map <= float(shadow_width))
     if not np.any(in_shadow):
         return np.zeros_like(device_mask)
 
