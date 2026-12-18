@@ -23,6 +23,13 @@ def segment_three_zones(
     alpha_full = None
     source_label = ""
 
+    if not lan_server_url:
+        from pathlib import Path
+        env_p = Path(__file__).resolve().parents[3] / "env" / ".env"
+        if env_p.is_file():
+            for ln in env_p.read_text(encoding="utf-8").splitlines():
+                if ln.strip().startswith("LAN_SERVER_URL="):
+                    lan_server_url = ln.split("=", 1)[1].strip()
     if seg_mode in (0, 1):
         if not lan_server_url:
             if seg_mode == 0:
