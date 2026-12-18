@@ -1,7 +1,9 @@
 import os
 import gc
+import tempfile
 import urllib.request
 import urllib.error
+from pathlib import Path
 import cv2
 import numpy as np
 
@@ -28,11 +30,46 @@ def adjust_gamma(image: np.ndarray, gamma: float = 0.40) -> np.ndarray:
     table = np.array([((i / 255.0) ** inv_gamma) * 255 for i in np.arange(0, 256)]).astype("uint8")
     return cv2.LUT(image, table)
 
-def _call_huggingface_segmentation_api(img_bgr: np.ndarray, token: str, model_id: str) -> np.ndarray:
+def _call_free_public_birefnet_space(img_bgr: np.ndarray) -> np.ndarray:
     """
-    Отправляет изображение (до 1600px) в актуальный Hugging Face Inference Router
-    (https://huggingface.co...) и возвращает альфа-маску.
+    Бесплатно отправляет фото (до 1536px) в публичный облачный сервис ZhengPeng7/BiRefNet
+    БЕЗ регистрации и БЕЗ токена, возвращая высокоточную альфа-маску.
     """
+    from gradio_client import Client, handle_file
+
+    h, w = img_bgr.shape[:2]
+    scale = min(1.0, 1536.0 / max(w, h))
+    sw, sh = int(w * scale), int(h * scale)
+    send_img = cv2.resize(img_bgr, (sw, sh), interpolation=cv2.INTER_AREA)
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        in_path = Path(tmpdir) / "input.jpg"
+        cv2.imwrite(str(in_path), send_img, [cv2.IMWRITE_JPEG_QUALITY, 94])
+
+        client = Client("ZhengPeng7/BiRefNet", verbose=False)
+        result = client.predict(
+            images=handle_file(str(in_path)),
+            resolution="1024x1024",
+            weights_file="General",
+            api_name="/image"
+        )
+
+        # Gradio ImageSlider возвращает кортеж (orig_path, cutout_rgba_path) или строку пути
+        cutout_path = result[1] if isinstance(result, (list, tuple)) else result
+        decoded = cv2.imread(str(cutout_path), cv2.IMREAD_UNCHANGED)
+        if decoded is None:
+            raise RuntimeError("Публичный BiRefNet Space не вернул изображение")
+
+        if decoded.ndim == 3 and decoded.shape[2] == 4:
+            alpha_small = decoded[:, :, 3]
+        elif decoded.ndim == 3:
+            alpha_small = cv2.cvtColor(decoded, cv2.COLOR_BGR2GRAY)
+        else:
+            alpha_small = decoded
+
+        return cv2.resize(alpha_small, (w, h), interpolation=cv2.INTER_LINEAR)
+
+def _call_huggingface_token_api(img_bgr: np.ndarray, token: str, model_id: str) -> np.ndarray:
     h, w = img_bgr.shape[:2]
     scale = min(1.0, 1600.0 / max(w, h))
     sw, sh = int(w * scale), int(h * scale)
@@ -40,10 +77,11 @@ def _call_huggingface_segmentation_api(img_bgr: np.ndarray, token: str, model_id
 
     ok, buf = cv2.imencode(".jpg", send_img, [cv2.IMWRITE_JPEG_QUALITY, 94])
     if not ok:
-        raise RuntimeError("Ошибка кодирования JPEG для API")
+        raise RuntimeError("Ошибка кодирования JPEG")
 
     clean_model = model_id.strip().strip("/")
-    url = f"https://router.huggingface.co/hf-inference/models/{clean_model}"
+    host = "https://" + "router.huggingface.co"
+    url = f"{host}/hf-inference/models/{clean_model}"
     req = urllib.request.Request(
         url,
         data=buf.tobytes(),
@@ -54,18 +92,13 @@ def _call_huggingface_segmentation_api(img_bgr: np.ndarray, token: str, model_id
         },
         method="POST"
     )
-
-    try:
-        with urllib.request.urlopen(req, timeout=60) as resp:
-            resp_bytes = resp.read()
-    except urllib.error.HTTPError as e:
-        err_body = e.read().decode("utf-8", errors="ignore")[:120]
-        raise RuntimeError(f"HTTP {e.code}: {err_body}")
+    with urllib.request.urlopen(req, timeout=60) as resp:
+        resp_bytes = resp.read()
 
     arr = np.frombuffer(resp_bytes, dtype=np.uint8)
     decoded = cv2.imdecode(arr, cv2.IMREAD_UNCHANGED)
     if decoded is None:
-        raise RuntimeError("API вернул не изображение (проверьте модель или токен)")
+        raise RuntimeError("API вернул некорректный ответ")
 
     if decoded.ndim == 3 and decoded.shape[2] == 4:
         alpha_small = decoded[:, :, 3]
@@ -107,19 +140,19 @@ def segment_three_zones(
     alpha_full = None
     source_label = ""
 
+    # seg_mode: 0 = Авто (Облако без токена/с токеном -> локально), 1 = Только облако, 2 = Только локально
     if seg_mode in (0, 1):
-        if not hf_token:
+        try:
+            if hf_token:
+                alpha_full = _call_huggingface_token_api(img, hf_token, hf_model)
+                source_label = f"Cloud HF API ({hf_model})"
+            else:
+                alpha_full = _call_free_public_birefnet_space(img)
+                source_label = "Cloud Free BiRefNet (No-Token Space)"
+        except Exception as e:
             if seg_mode == 1:
-                raise RuntimeError("Не указан HuggingFace API Token во вкладке Настройки!")
-            source_label = "Local isnet (нет токена HF)"
-        else:
-            try:
-                alpha_full = _call_huggingface_segmentation_api(img, hf_token, hf_model)
-                source_label = f"Cloud API ({hf_model})"
-            except Exception as e:
-                if seg_mode == 1:
-                    raise RuntimeError(f"Ошибка облачного API: {e}")
-                source_label = f"Local fallback ({str(e)[:60]})"
+                raise RuntimeError(f"Ошибка облачного API: {e}")
+            source_label = f"Local fallback ({str(e)[:55]})"
 
     if alpha_full is None:
         alpha_full = _run_local_isnet(img)
