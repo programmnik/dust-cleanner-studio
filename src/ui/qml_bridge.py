@@ -42,9 +42,13 @@ class AppBridge(QObject):
     def editorPreviewUrl(self): return self._ed_url
     @Property(str, notify=stateChanged)
     def editorStatus(self): return self._ed_st
-    @Property(int, write=lambda s, v: setattr(s._ed, "tool_idx", v))
+    @Property(int)
+    def editorTool(self): return self._ed.tool_idx
+    @editorTool.setter
     def editorTool(self, v): self._ed.tool_idx = v
-    @Property(int, write=lambda s, v: setattr(s._ed, "brush_r", v))
+    @Property(int)
+    def editorBrush(self): return self._ed.brush_r
+    @editorBrush.setter
     def editorBrush(self, v): self._ed.brush_r = v
 
     @Slot(str, result=str)
